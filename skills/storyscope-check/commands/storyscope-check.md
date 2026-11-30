@@ -6,6 +6,6 @@ agent: build
 Use the storyscope-check skill. Target: $ARGUMENTS
 
 Follow the skill workflow exactly: chunk the file, scan every chunk against
-all 20 checklist markers (16 chunk-level, 4 file-level), deliver the
+all 30 core markers (15 chunk-level, 15 file-level), deliver the
 marker-by-chunk matrix with evidence, then fix flagged chunks structurally
 and re-verify.

@@ -13,8 +13,9 @@ tags: [writing, fiction, editing, ai-detection, prose]
 
 # StoryScope Narrative Check
 
-Audits a prose file chunk by chunk against the 20 discourse-level narrative
-markers from the StoryScope study (16 chunk-level + 4 file-level), reports a
+Audits a prose file chunk by chunk against all 30 core narrative features
+from the StoryScope study — the paper's complete Appendix I enumeration,
+consolidated 1:1 (15 chunk-level + 15 file-level) — reports a
 marker-by-chunk matrix of hits, then fixes flagged chunks structurally —
 without changing what happens.
 
@@ -43,17 +44,17 @@ choices. Full checklist with rates, detection guidance, and fix strategies:
 2. Split into chunks at scene or section boundaries; target 500–1000 words per chunk. Label them `C1…Cn` with their line ranges.
 
 ### Step 2 — Scan every chunk against the checklist
-1. Iterate over every chunk. For each chunk, evaluate all 16 chunk-level markers (M1–M16) from [markers-checklist.md](./references/markers-checklist.md).
-2. Evaluate the 4 file-level markers (M17–M20) once over the whole file.
-3. For each item, record `Y` (hit), `N` (clear), or `N/A` (item cannot apply — e.g. the revelation item in a chunk with no twist; M13 in a chunk with no depicted emotion).
-4. Every `Y` needs evidence: a short quoted phrase plus its line number. Every `Y` is AI-lean by convention; an `N` on a file-level marker is human-leaning, not a defect.
+1. Iterate over every chunk. For each chunk, evaluate all 15 chunk-level markers (M1–M5, M7–M14, M16, M20) from [markers-checklist.md](./references/markers-checklist.md).
+2. Evaluate the 15 file-level markers (M6, M15, M17–M19, M21–M30) once over the whole file — run M24–M27 as a single temporal pass.
+3. For each item, record `Y` (hit), `N` (clear), or `N/A` (item cannot apply — e.g. M16 in a chunk that introduces no one, M7 in a chunk with no depicted emotion).
+4. Every `Y` needs evidence: a short quoted phrase plus its line number. Every `Y` is AI-lean by convention; an `N` on a human-elevated file-level marker is human-leaning, not a defect.
 
 ### Step 3 — Report the matrix
-Output one Markdown table: rows = chunk-level items (M1…M16), columns =
-chunks (C1…Cn), cells = Y/N/N/A. Below it, a short second table for the
-file-level markers (M17–M20). Below those, one bullet per hit with the
-evidence quote and the planned fix. Deliver this report before editing
-unless the user explicitly said "just fix it".
+Output one Markdown table: rows = chunk-level markers, columns = chunks
+(C1…Cn), cells = Y/N/N/A. Below it, a second table for the 15 file-level
+markers. Below those, one bullet per hit with the evidence quote and the
+planned fix. Deliver this report before editing unless the user explicitly
+said "just fix it".
 
 ### Step 4 — Fix flagged chunks
 1. Work chunk by chunk. Apply the per-marker fix strategy from [markers-checklist.md](./references/markers-checklist.md) §Fixes.
