@@ -1,0 +1,3 @@
+interface:
+  display_name: "Storyscope Check"
+  short_description: "Audits prose and fiction against the StoryScope discourse-level AI narrative markers (UMD / Google DeepMind,..."
