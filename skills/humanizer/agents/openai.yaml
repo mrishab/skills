@@ -1,0 +1,3 @@
+interface:
+  display_name: "Humanizer"
+  short_description: "Chunks any prose or markdown file and iteratively loops with /goal until all 13,203 documented AI writing markers..."
