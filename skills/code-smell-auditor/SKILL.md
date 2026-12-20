@@ -33,10 +33,15 @@ Do not activate this skill when:
 
 Keep context clean by loading only the reference file needed for the active phase:
 
-- Load [intra-file-smells.md](./references/intra-file-smells.md) for Phases 1 to 3 (12 local smells: Bloaters, Dispensables, and intra-file OO Abusers).
-- Load [cross-file-smells.md](./references/cross-file-smells.md) for Phases 4 and 5 (11 coupling, hierarchy, and git-history smells).
+- Load [intra-file-smells.md](./references/intra-file-smells.md) for Phases 1 to 3 local smells (Bloaters, Dispensables, and intra-file OO Abusers).
+- Load [cross-file-smells.md](./references/cross-file-smells.md) for Phase 3 hierarchy/generality smells (`refused-bequest`, `speculative-generality`) plus Phases 4 and 5 (coupling and git-history smells).
 
-Never load the entire repository into context. Always run `scripts/smell_cli.py` first to pinpoint exact file paths, line ranges, fingerprints, and metrics.
+Never load the entire repository into context. Always run `<skill-dir>/scripts/smell_cli.py` (resolved relative to this installed skill directory) first to pinpoint exact file paths, line ranges, fingerprints, and metrics.
+
+### Static vs. LLM-Reviewed Coverage
+
+- **Automated in `smell_cli.py`:** Python files get 17 smells (`long-method`, `large-class`, `long-parameter-list`, `data-clumps`, `switch-statements`, `refused-bequest`, `lazy-class`, `speculative-generality`, `comments`, `feature-envy`, `inappropriate-intimacy`, `message-chains`, `middle-man`, `duplicate-code`, `dead-code` via `vulture` when installed, `divergent-change`, and `shotgun-surgery`). Non-Python files get `message-chains`, `switch-statements`, `long-parameter-list`, `duplicate-code`, `divergent-change`, and `shotgun-surgery`.
+- **LLM/manual review required:** Six semantic smells (`primitive-obsession`, `temporary-field`, `data-class`, `alternative-classes-with-different-interfaces`, `incomplete-library-class`, and `parallel-inheritance-hierarchies`) are reviewed directly by the agent using the reference checklists.
 
 ## Execution Modes
 
@@ -45,13 +50,13 @@ Never load the entire repository into context. Always run `scripts/smell_cli.py`
 Run on changed files only so reviews finish in seconds and only flag newly introduced or touched smells:
 
 ```bash
-python3 scripts/smell_cli.py --mode pr --base main --top 10 --format summary
+python3 <skill-dir>/scripts/smell_cli.py --mode pr --base main --top 10 --format summary
 ```
 
-Generate SARIF 2.1.0 for CI or inline annotations:
+Generate SARIF 2.1.0 for CI or inline annotations (SARIF defaults to all findings without truncation):
 
 ```bash
-python3 scripts/smell_cli.py --mode pr --base main --format sarif --out .smell-audit/pr-findings.sarif
+python3 <skill-dir>/scripts/smell_cli.py --mode pr --base main --format sarif --out .smell-audit/pr-findings.sarif
 ```
 
 ### Mode B: Whole-Codebase Top-N Drain Loop
@@ -67,7 +72,7 @@ Run phases strictly in order so earlier phases shrink the codebase and prevent i
 Run one phase at a time with `--top N` (default `N=5` for auto-refactoring, `N=10` for audit):
 
 ```bash
-python3 scripts/smell_cli.py --mode repo --root . --phase 2 --top 5 --format summary
+python3 <skill-dir>/scripts/smell_cli.py --mode repo --root . --phase 2 --top 5 --format summary
 ```
 
 Phase 5 relies on `git log` history, which does not clear when working-tree files change. Run Phase 5 as a single-pass architectural review and record resolved or accepted items in `.smell-waivers.json`.
@@ -80,7 +85,7 @@ For each batch returned by `smell_cli.py`:
 2. **Check the When to Ignore gate:** Read the smell's entry in `references/`. If the occurrence is an intentional pattern (for example, Factory `switch`, Proxy/Decorator `middle-man`, Strategy/Visitor `feature-envy`, or a *why* comment), record a hash-keyed waiver instead of refactoring:
 
 ```bash
-python3 scripts/smell_cli.py --add-waiver \
+python3 <skill-dir>/scripts/smell_cli.py --add-waiver \
   --rule-id smell/middle-man \
   --fingerprint <partialFingerprint> \
   --file <path> \
@@ -97,6 +102,7 @@ python3 scripts/smell_cli.py --add-waiver \
 - **No metric gaming:** Never cram statements onto one line, strip blank lines, or delete assertions just to drop LOC below a threshold.
 - **No blind suppressions:** Never insert broad linter disables (`eslint-disable`, `# noqa`, `@SuppressWarnings`) to silence findings. Every waiver in `.smell-waivers.json` requires a concrete technical reason tied to the smell's When to Ignore criteria.
 - **No mega-PRs:** Cap each autonomous refactoring PR to a single phase, at most 10 files, and at most 400 LOC diff so reviewers can verify safety.
+- **Keep runtime artifacts untracked:** Add `.smell-audit/` to `.gitignore` so temporary SARIF reports are never committed; commit `.smell-waivers.json` only when waivers are intentionally shared with the team.
 - **Circuit breaker:** Stop the loop immediately if `progress_hash` does not change between two consecutive runs, preventing infinite loops on unfixable items.
 
 ## Verification
@@ -105,10 +111,10 @@ Before concluding any audit or refactoring pass, confirm:
 
 ```bash
 # 1. Confirm remaining findings in the active phase decreased (or reached 0)
-python3 scripts/smell_cli.py --mode repo --root . --phase <active-phase> --top 10 --format summary
+python3 <skill-dir>/scripts/smell_cli.py --mode repo --root . --phase <active-phase> --top 10 --format summary
 
 # 2. Confirm SARIF output validates cleanly when requested
-python3 scripts/smell_cli.py --mode pr --base main --format sarif --out .smell-audit/findings.sarif
+python3 <skill-dir>/scripts/smell_cli.py --mode pr --base main --format sarif --out .smell-audit/findings.sarif
 ```
 
 Also run the target repository's own test suite, typechecker, and linter and confirm all checks exit 0.

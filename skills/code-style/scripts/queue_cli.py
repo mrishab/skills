@@ -71,6 +71,11 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()[:16]
 
 
+def count_lines(path: Path) -> int:
+    with path.open("r", encoding="utf-8", errors="ignore") as fh:
+        return sum(1 for _ in fh)
+
+
 def is_eligible(path: Path) -> bool:
     if not path.is_file():
         return False
@@ -93,6 +98,10 @@ def discover_files(root: Path, target: str, mode: str, base: str) -> list[Path]:
             check=False,
         )
         if proc.returncode != 0:
+            print(
+                f"Warning: git base '{base}' not found; falling back to uncommitted changes against HEAD.",
+                file=sys.stderr,
+            )
             proc = subprocess.run(
                 ["git", "diff", "--name-only", "--diff-filter=ACMR", "HEAD"],
                 cwd=root,
@@ -141,20 +150,20 @@ def cmd_init(args: argparse.Namespace) -> int:
     existing: dict[str, dict[str, Any]] = state.get("files", {})
 
     discovered = discover_files(root, args.target, args.mode, args.base)
-    updated: dict[str, dict[str, Any]] = {}
+    merged: dict[str, dict[str, Any]] = dict(existing)
     reused = 0
     queued = 0
 
     for p in discovered:
         rel = str(p.relative_to(root))
         file_hash = sha256_file(p)
-        loc = sum(1 for _ in p.open("r", encoding="utf-8", errors="ignore"))
+        loc = count_lines(p)
         prev = existing.get(rel)
         if prev and prev.get("hash") == file_hash and prev.get("status") in ("refactored", "clean", "skipped"):
-            updated[rel] = prev
+            merged[rel] = prev
             reused += 1
         else:
-            updated[rel] = {
+            merged[rel] = {
                 "status": "pending",
                 "hash": file_hash,
                 "loc": loc,
@@ -167,10 +176,13 @@ def cmd_init(args: argparse.Namespace) -> int:
     state["target"] = args.target
     state["mode"] = args.mode
     state["updated_at"] = datetime.now(timezone.utc).isoformat()
-    state["files"] = updated
+    state["files"] = merged
     save_state(state_path, state)
 
-    print(f"initialized={len(updated)} pending={queued} reused_completed={reused} state={state_path}")
+    print(
+        f"discovered={len(discovered)} total_tracked={len(merged)} "
+        f"pending={queued} reused_completed={reused} state={state_path}"
+    )
     return 0
 
 
@@ -222,18 +234,19 @@ def cmd_complete(args: argparse.Namespace) -> int:
 
     state = load_state(state_path)
     files: dict[str, dict[str, Any]] = state.get("files", {})
-    rel = str((root / args.file).resolve().relative_to(root))
+    try:
+        rel = str((root / args.file).resolve().relative_to(root))
+    except ValueError:
+        print(f"Error: file '{args.file}' resolves outside root '{root}'.", file=sys.stderr)
+        return 2
+
     if rel not in files:
         print(f"Error: file '{rel}' is not tracked in {state_path}.", file=sys.stderr)
         return 2
 
     target = root / rel
     new_hash = sha256_file(target) if target.is_file() else files[rel].get("hash", "")
-    new_loc = (
-        sum(1 for _ in target.open("r", encoding="utf-8", errors="ignore"))
-        if target.is_file()
-        else 0
-    )
+    new_loc = count_lines(target) if target.is_file() else 0
     rules = [r.strip() for r in args.rules.split(",") if r.strip()] if args.rules else []
 
     files[rel] = {

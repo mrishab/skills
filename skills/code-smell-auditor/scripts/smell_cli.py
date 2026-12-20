@@ -2,9 +2,21 @@
 """Deterministic code-smell scanner with SARIF 2.1.0 output and hash-keyed waivers.
 
 Supports PR ratchet mode (--mode pr) and whole-repo staged drain mode (--mode repo)
-across all 5 phases of the 23 Refactoring.Guru code smells. Uses Python's stdlib
-(ast + regex + git log) with zero required third-party dependencies, and delegates
-to external tools (lizard, jscpd, knip, vulture) when available on PATH.
+across the 5 phases of the 23 Refactoring.Guru code smells. Uses Python's stdlib
+(ast + regex + git log) with zero required third-party dependencies, and optionally
+delegates dead-code scanning to `vulture` when available on PATH.
+
+Automated checks:
+- Python (.py): long-method, large-class, long-parameter-list, data-clumps,
+  switch-statements, refused-bequest, lazy-class, speculative-generality,
+  comments, feature-envy, inappropriate-intimacy, message-chains, middle-man,
+  duplicate-code, dead-code (via vulture when installed), divergent-change,
+  shotgun-surgery.
+- Other languages: message-chains, switch-statements, long-parameter-list,
+  duplicate-code, divergent-change, shotgun-surgery.
+- LLM/manual review required (not yet statically implemented): primitive-obsession,
+  temporary-field, data-class, alternative-classes-with-different-interfaces,
+  incomplete-library-class, parallel-inheritance-hierarchies.
 """
 
 from __future__ import annotations
@@ -14,6 +26,7 @@ import ast
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import re
@@ -87,6 +100,17 @@ PHASES: dict[int, list[str]] = {
         "shotgun-surgery",
         "parallel-inheritance-hierarchies",
     ],
+}
+
+ALL_SMELLS: set[str] = {s for group in PHASES.values() for s in group}
+
+MANUAL_REVIEW_SMELLS: set[str] = {
+    "primitive-obsession",
+    "temporary-field",
+    "data-class",
+    "alternative-classes-with-different-interfaces",
+    "incomplete-library-class",
+    "parallel-inheritance-hierarchies",
 }
 
 FLUENT_METHODS = {
@@ -189,6 +213,10 @@ def collect_files(root: Path, mode: str, base: str) -> list[Path]:
             check=False,
         )
         if proc.returncode != 0:
+            print(
+                f"Warning: git base '{base}' not found; falling back to uncommitted changes against HEAD.",
+                file=sys.stderr,
+            )
             proc = subprocess.run(
                 ["git", "diff", "--name-only", "--diff-filter=ACMR", "HEAD"],
                 cwd=root,
@@ -216,6 +244,31 @@ def collect_files(root: Path, mode: str, base: str) -> list[Path]:
     return sorted(files)
 
 
+def split_top_level_params(raw_params: str) -> list[str]:
+    """Split a parameter list by top-level commas, ignoring nested <>, (), [], {}."""
+    params: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in raw_params:
+        if ch in "<([{":
+            depth += 1
+            buf.append(ch)
+        elif ch in ">)]}":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            token = "".join(buf).strip()
+            if token:
+                params.append(token)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        params.append(tail)
+    return params
+
+
 def scan_python_file(
     rel_path: str, source: str, lines: list[str], active: set[str]
 ) -> tuple[list[Finding], dict[str, Any]]:
@@ -230,15 +283,24 @@ def scan_python_file(
     except SyntaxError:
         return findings, meta
 
+    class_methods: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            for child in node.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    class_methods.add(id(child))
+
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             start = node.lineno
             end = getattr(node, "end_lineno", start)
             loc = end - start + 1
             snippet = "\n".join(lines[start - 1 : min(end, start + 30)])
-            params = [
-                a.arg for a in node.args.args if a.arg not in ("self", "cls")
-            ] + [a.arg for a in node.args.kwonlyargs]
+            raw_args = [a.arg for a in node.args.args]
+            is_method = id(node) in class_methods and bool(raw_args) and raw_args[0] in ("self", "cls")
+            params = [a for a in raw_args if a not in ("self", "cls")] + [
+                a.arg for a in node.args.kwonlyargs
+            ]
             if len(params) >= 3:
                 meta["param_sets"].append((rel_path, start, node.name, tuple(sorted(params))))
 
@@ -275,7 +337,7 @@ def scan_python_file(
                 )
 
             if "comments" in active and loc >= 10:
-                body_lines = lines[start : end]
+                body_lines = lines[start:end]
                 comment_lines = sum(1 for ln in body_lines if ln.strip().startswith("#"))
                 ratio = comment_lines / max(1, loc)
                 if comment_lines >= 5 and ratio > 0.25:
@@ -293,7 +355,7 @@ def scan_python_file(
                         )
                     )
 
-            if "feature-envy" in active:
+            if "feature-envy" in active and is_method:
                 self_access = 0
                 foreign: Counter[str] = Counter()
                 for sub in ast.walk(node):
@@ -317,7 +379,11 @@ def scan_python_file(
                                     f"vs self {self_access}x."
                                 ),
                                 score=float(top_cnt - self_access),
-                                evidence={"foreign_object": top_obj, "foreign_accesses": top_cnt, "self_accesses": self_access},
+                                evidence={
+                                    "foreign_object": top_obj,
+                                    "foreign_accesses": top_cnt,
+                                    "self_accesses": self_access,
+                                },
                                 fingerprint=compute_fingerprint("feature-envy", rel_path, node.name, snippet),
                             )
                         )
@@ -341,10 +407,18 @@ def scan_python_file(
                             start_line=start,
                             end_line=end,
                             symbol=node.name,
-                            message=f"Accesses private member(s) of another object: {', '.join(sorted(set(priv_hits))[:3])}.",
+                            message=(
+                                "Accesses private member(s) of another object: "
+                                f"{', '.join(sorted(set(priv_hits))[:3])}."
+                            ),
                             score=float(len(priv_hits)),
                             evidence={"private_accesses": sorted(set(priv_hits))},
-                            fingerprint=compute_fingerprint("inappropriate-intimacy", rel_path, node.name, ",".join(sorted(set(priv_hits)))),
+                            fingerprint=compute_fingerprint(
+                                "inappropriate-intimacy",
+                                rel_path,
+                                node.name,
+                                ",".join(sorted(set(priv_hits))),
+                            ),
                         )
                     )
 
@@ -367,7 +441,9 @@ def scan_python_file(
                                     message=f"Long if/elif chain ({depth} branches) in '{node.name}'.",
                                     score=float(depth),
                                     evidence={"branches": depth},
-                                    fingerprint=compute_fingerprint("switch-statements", rel_path, node.name, lines[sub.lineno - 1]),
+                                    fingerprint=compute_fingerprint(
+                                        "switch-statements", rel_path, node.name, lines[sub.lineno - 1]
+                                    ),
                                 )
                             )
                             break
@@ -531,33 +607,41 @@ def scan_generic_file(
                     )
 
     if "long-parameter-list" in active:
-        sig_re = re.compile(r"(?:function\s+|def\s+|func\s+|\b)([A-Za-z_]\w*)\s*\(([^()]{20,})\)")
+        decl_re = re.compile(
+            r"^\s*(?:(?:export|default|public|private|protected|internal|static|async|override|final|virtual|suspend)\s+)*"
+            r"(?:function\s+|def\s+|func\s+|fn\s+|fun\s+|[\w<>\[\], ?]+\s+)"
+            r"([A-Za-z_]\w*)\s*(?:<[^>{}()]*>)?\s*\(([^()]{15,})\)\s*(?::\s*[^={;]+)?\s*(?:\{|=>|:)"
+        )
         for idx, line in enumerate(lines, start=1):
-            m = sig_re.search(line)
-            if m and not line.strip().startswith(("//", "*", "#")):
-                name, raw_params = m.group(1), m.group(2)
-                if name in ("if", "for", "while", "switch", "catch", "return"):
-                    continue
-                params = [p.strip() for p in raw_params.split(",") if p.strip()]
-                if len(params) > 4:
-                    findings.append(
-                        Finding(
-                            smell_id="long-parameter-list",
-                            file=rel_path,
-                            start_line=idx,
-                            end_line=idx,
-                            symbol=name,
-                            message=f"Function '{name}' has {len(params)} parameters (threshold: 4).",
-                            score=float(len(params)),
-                            evidence={"param_count": len(params)},
-                            fingerprint=compute_fingerprint("long-parameter-list", rel_path, name, raw_params),
-                        )
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("//", "*", "#")):
+                continue
+            m = decl_re.match(line)
+            if not m:
+                continue
+            name, raw_params = m.group(1), m.group(2)
+            if name in ("if", "for", "while", "switch", "catch", "return", "new"):
+                continue
+            params = split_top_level_params(raw_params)
+            if len(params) > 4:
+                findings.append(
+                    Finding(
+                        smell_id="long-parameter-list",
+                        file=rel_path,
+                        start_line=idx,
+                        end_line=idx,
+                        symbol=name,
+                        message=f"Function '{name}' has {len(params)} parameters (threshold: 4).",
+                        score=float(len(params)),
+                        evidence={"param_count": len(params)},
+                        fingerprint=compute_fingerprint("long-parameter-list", rel_path, name, raw_params),
                     )
+                )
     return findings
 
 
 def scan_duplicates(root: Path, files: list[Path], min_lines: int = 6) -> list[Finding]:
-    buckets: dict[str, list[tuple[str, int, str]]] = defaultdict(list)
+    buckets: dict[str, list[tuple[str, int, int, str]]] = defaultdict(list)
     for p in files:
         rel = str(p.relative_to(root))
         try:
@@ -575,15 +659,17 @@ def scan_duplicates(root: Path, files: list[Path], min_lines: int = 6) -> list[F
             if len(text) < 120:
                 continue
             digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-            buckets[digest].append((rel, window[0][0], text))
+            buckets[digest].append((rel, window[0][0], window[-1][0], text))
 
     findings: list[Finding] = []
     seen_pairs: set[tuple[str, int]] = set()
     for digest, hits in buckets.items():
         if len(hits) < 2:
             continue
-        first_file, first_line, text = hits[0]
-        others = [f"{f}:{ln}" for f, ln, _ in hits[1:4] if (f, ln) != (first_file, first_line)]
+        first_file, first_line, first_end, _ = hits[0]
+        others = [
+            f"{f}:{ln}" for f, ln, _, _ in hits[1:4] if (f, ln) != (first_file, first_line)
+        ]
         if not others or (first_file, first_line) in seen_pairs:
             continue
         seen_pairs.add((first_file, first_line))
@@ -592,7 +678,7 @@ def scan_duplicates(root: Path, files: list[Path], min_lines: int = 6) -> list[F
                 smell_id="duplicate-code",
                 file=first_file,
                 start_line=first_line,
-                end_line=first_line + min_lines - 1,
+                end_line=first_end,
                 symbol=f"clone-{digest[:6]}",
                 message=f"Duplicate block ({min_lines}+ lines) also found at {', '.join(others)}.",
                 score=float(len(hits) * min_lines),
@@ -603,7 +689,9 @@ def scan_duplicates(root: Path, files: list[Path], min_lines: int = 6) -> list[F
     return findings
 
 
-def scan_git_history(root: Path, active: set[str]) -> list[Finding]:
+def scan_git_history(
+    root: Path, active: set[str], allowed_files: set[str] | None = None
+) -> list[Finding]:
     findings: list[Finding] = []
     proc = subprocess.run(
         ["git", "log", "--since=6 months ago", "--name-only", "--pretty=format:COMMIT:%H"],
@@ -640,7 +728,9 @@ def scan_git_history(root: Path, active: set[str]) -> list[Finding]:
                         cochange[f][other] += 1
 
     if "divergent-change" in active:
-        for f, count in churn.most_common(20):
+        for f, count in churn.most_common(50):
+            if allowed_files is not None and f not in allowed_files:
+                continue
             if count >= 15 and (root / f).is_file():
                 findings.append(
                     Finding(
@@ -652,12 +742,14 @@ def scan_git_history(root: Path, active: set[str]) -> list[Finding]:
                         message=f"File '{f}' changed in {count} commits over 6 months (high churn).",
                         score=float(count),
                         evidence={"commits_6m": count},
-                        fingerprint=compute_fingerprint("divergent-change", f, Path(f).name, str(count)),
+                        fingerprint=compute_fingerprint("divergent-change", f, Path(f).name, f),
                     )
                 )
 
     if "shotgun-surgery" in active:
         for f, peers in cochange.items():
+            if allowed_files is not None and f not in allowed_files:
+                continue
             total = churn[f]
             if total < 5 or not (root / f).is_file():
                 continue
@@ -673,13 +765,17 @@ def scan_git_history(root: Path, active: set[str]) -> list[Finding]:
                         message=f"Editing '{f}' co-changes {len(coupled)} other files in >=50% of commits.",
                         score=float(len(coupled)),
                         evidence={"coupled_files": coupled[:8], "commits": total},
-                        fingerprint=compute_fingerprint("shotgun-surgery", f, Path(f).name, ",".join(sorted(coupled[:8]))),
+                        fingerprint=compute_fingerprint(
+                            "shotgun-surgery", f, Path(f).name, ",".join(sorted(coupled[:8]))
+                        ),
                     )
                 )
     return findings
 
 
-def run_optional_external(root: Path, active: set[str]) -> list[Finding]:
+def run_optional_external(
+    root: Path, active: set[str], allowed_files: set[str] | None = None
+) -> list[Finding]:
     findings: list[Finding] = []
     if "dead-code" in active and shutil.which("vulture"):
         proc = subprocess.run(
@@ -694,7 +790,12 @@ def run_optional_external(root: Path, active: set[str]) -> list[Finding]:
                 fpath, ln, msg = m.group(1), int(m.group(2)), m.group(3)
                 if any(part in SKIP_DIRS for part in Path(fpath).parts):
                     continue
-                rel = str(Path(fpath).resolve().relative_to(root.resolve()))
+                try:
+                    rel = str(Path(fpath).resolve().relative_to(root.resolve()))
+                except ValueError:
+                    continue
+                if allowed_files is not None and rel not in allowed_files:
+                    continue
                 findings.append(
                     Finding(
                         smell_id="dead-code",
@@ -760,7 +861,12 @@ def main() -> int:
     parser.add_argument("--base", default="main")
     parser.add_argument("--phase", type=int, choices=[1, 2, 3, 4, 5], default=None)
     parser.add_argument("--smell", default=None, help="Single smell slug to scan.")
-    parser.add_argument("--top", type=int, default=10, help="Top N highest-priority findings.")
+    parser.add_argument(
+        "--top",
+        type=int,
+        default=None,
+        help="Top N highest-priority findings (defaults to 0/all for sarif, 10 for summary/json).",
+    )
     parser.add_argument("--waivers", default=".smell-waivers.json")
     parser.add_argument("--format", choices=["summary", "sarif", "json"], default="summary")
     parser.add_argument("--out", default=None, help="Optional output file path.")
@@ -783,13 +889,28 @@ def main() -> int:
         return 0
 
     if args.smell:
+        if args.smell not in ALL_SMELLS:
+            print(
+                f"Error: unknown smell '{args.smell}'. Valid slugs: {', '.join(sorted(ALL_SMELLS))}",
+                file=sys.stderr,
+            )
+            return 2
+        if args.smell in MANUAL_REVIEW_SMELLS:
+            print(
+                f"Note: '{args.smell}' requires LLM/manual semantic review (no static detector implemented).",
+                file=sys.stderr,
+            )
         active = {args.smell}
     elif args.phase:
         active = set(PHASES[args.phase])
     else:
-        active = {s for group in PHASES.values() for s in group}
+        active = set(ALL_SMELLS)
 
     files = collect_files(root, args.mode, args.base)
+    allowed_files: set[str] | None = (
+        {str(p.relative_to(root)) for p in files} if args.mode == "pr" else None
+    )
+
     findings: list[Finding] = []
     all_param_sets: list[tuple[str, int, str, tuple[str, ...]]] = []
     all_bases: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
@@ -814,10 +935,11 @@ def main() -> int:
         clump_counts: Counter[tuple[str, ...]] = Counter()
         clump_locs: dict[tuple[str, ...], list[str]] = defaultdict(list)
         for rel, ln, fn, params in all_param_sets:
-            if len(params) >= 3:
-                key = params[:3]
-                clump_counts[key] += 1
-                clump_locs[key].append(f"{rel}:{ln}({fn})")
+            unique_params = sorted(set(params))
+            if len(unique_params) >= 3:
+                for combo in itertools.combinations(unique_params, 3):
+                    clump_counts[combo] += 1
+                    clump_locs[combo].append(f"{rel}:{ln}({fn})")
         for key, cnt in clump_counts.items():
             if cnt >= 3:
                 first = clump_locs[key][0]
@@ -859,14 +981,16 @@ def main() -> int:
         findings.extend(scan_duplicates(root, files))
 
     if active & {"divergent-change", "shotgun-surgery"}:
-        findings.extend(scan_git_history(root, active))
+        findings.extend(scan_git_history(root, active, allowed_files))
 
-    findings.extend(run_optional_external(root, active))
+    findings.extend(run_optional_external(root, active, allowed_files))
 
     waived = load_waivers(waiver_path)
     filtered = [f for f in findings if (f.rule_id, f.fingerprint) not in waived]
     filtered.sort(key=lambda f: (-f.score, f.file, f.start_line))
-    top_findings = filtered[: args.top] if args.top > 0 else filtered
+
+    effective_top = (0 if args.format == "sarif" else 10) if args.top is None else args.top
+    top_findings = filtered[:effective_top] if effective_top > 0 else filtered
 
     progress_payload = "|".join(f"{f.rule_id}:{f.fingerprint}" for f in filtered)
     progress_hash = hashlib.sha256(progress_payload.encode("utf-8")).hexdigest()[:12]

@@ -7,7 +7,7 @@ description: >-
   refactoring catalog, cleaning up code incrementally file by file, or running
   a continuous refactoring loop until all files are processed.
 version: 1.0.0
-author: mrishab
+author: Rishab Manocha
 tags: [refactoring, code-style, martin-fowler, clean-code, automation]
 ---
 
@@ -42,32 +42,34 @@ Load [refactoring-catalog.md](./references/refactoring-catalog.md) as the rulebo
 
 ## Step-by-Step File-by-File Loop
 
+Resolve `<skill-dir>` to this installed skill directory when invoking `queue_cli.py` from a target repository.
+
 ### Step 1: Initialize the File Queue
 
 Scope the queue to a specific module, the entire repository, or a PR diff:
 
 ```bash
 # Single module or directory
-python3 scripts/queue_cli.py init --target src/billing
+python3 <skill-dir>/scripts/queue_cli.py init --target src/billing
 
 # Entire repository
-python3 scripts/queue_cli.py init --target .
+python3 <skill-dir>/scripts/queue_cli.py init --target .
 
 # PR diff only
-python3 scripts/queue_cli.py init --mode pr --base main
+python3 <skill-dir>/scripts/queue_cli.py init --mode pr --base main
 ```
 
-`init` discovers all non-generated source files, records each file's SHA-256 hash in `.code-style-state.json`, and preserves previously completed files whose content hash has not changed so interrupted runs resume cleanly.
+`init` discovers all non-generated source files, records each file's SHA-256 hash in `.code-style-state.json`, and merges with existing state so previously completed files (including files from other modules) remain preserved when their content hash has not changed.
 
 ### Step 2: Pop the Next File
 
 Fetch one file at a time to keep context focused and prevent context pollution:
 
 ```bash
-python3 scripts/queue_cli.py next
+python3 <skill-dir>/scripts/queue_cli.py next
 ```
 
-When `remaining=0`, the loop is complete. Stop and report the summary from `python3 scripts/queue_cli.py status`.
+When `remaining=0`, the loop is complete. Stop and report the summary from `python3 <skill-dir>/scripts/queue_cli.py status`.
 
 ### Step 3: Read and Refactor the Current File
 
@@ -86,7 +88,7 @@ Run the repository's formatter, linter, typechecker, and targeted tests on the m
 - If all checks pass, create an atomic commit (`style(<module>): apply <rules> to <file>`) when git commits are requested, then mark the file complete:
 
 ```bash
-python3 scripts/queue_cli.py complete \
+python3 <skill-dir>/scripts/queue_cli.py complete \
   --file <path> \
   --status refactored \
   --rules "Replace Nested Conditional with Guard Clauses,Extract Function" \
@@ -96,13 +98,13 @@ python3 scripts/queue_cli.py complete \
 - If the file already conforms cleanly with no worthwhile refactorings, mark it clean:
 
 ```bash
-python3 scripts/queue_cli.py complete --file <path> --status clean --note "No refactoring needed"
+python3 <skill-dir>/scripts/queue_cli.py complete --file <path> --status clean --note "No refactoring needed"
 ```
 
 - If tests fail twice after attempting a fix, revert the file with `git checkout -- <path>` and record it as skipped so the loop never stalls:
 
 ```bash
-python3 scripts/queue_cli.py complete --file <path> --status skipped --note "Reverted after test failure; needs manual review"
+python3 <skill-dir>/scripts/queue_cli.py complete --file <path> --status skipped --note "Reverted after test failure; needs manual review"
 ```
 
 ### Step 5: Repeat Until Queue Drains
@@ -115,6 +117,7 @@ Return to Step 2 and continue popping files until `remaining=0` or the session P
 - **No behavior drift:** Every refactoring must be behavior-preserving. Never change business logic, error semantics, or edge-case handling while refactoring style.
 - **No churn for churn's sake:** If a file is already clear and idiomatic, mark it `clean` and move on. Do not apply inverse refactorings back and forth (for example, Extract Function vs. Inline Function).
 - **Skip generated and vendor files:** Never edit lockfiles, build outputs, migrations, or auto-generated API clients.
+- **Keep queue state untracked:** Add `.code-style-state.json` to `.gitignore` (or delete it after finishing) so local queue state is never committed to the repository.
 - **Circuit breaker:** If `progress_hash` from `queue_cli.py next` does not change between consecutive iterations, halt immediately and inspect why the file was not marked complete.
 
 ## Verification
@@ -122,7 +125,7 @@ Return to Step 2 and continue popping files until `remaining=0` or the session P
 Before finishing a run, check queue completion and repository health:
 
 ```bash
-python3 scripts/queue_cli.py status
+python3 <skill-dir>/scripts/queue_cli.py status
 ```
 
 Confirm all modified files pass the project's formatter, linter, typechecker, and test suite with exit code 0.
