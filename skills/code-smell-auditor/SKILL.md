@@ -45,9 +45,9 @@ Never load the entire repository into context. Always run `<skill-dir>/scripts/s
 
 ## Execution Modes
 
-### Mode A: PR Ratchet (Default for Pull Requests)
+### Mode A: PR Mode (Default for Pull Requests)
 
-Run on changed files only so reviews finish in seconds and only flag newly introduced or touched smells:
+Scan the full contents of all tracked files changed against `--base` (`git diff <base>...HEAD`) so reviews finish in seconds; fails loudly with exit code 2 if `--base` cannot be resolved:
 
 ```bash
 python3 <skill-dir>/scripts/smell_cli.py --mode pr --base main --top 10 --format summary

@@ -76,10 +76,14 @@ def count_lines(path: Path) -> int:
         return sum(1 for _ in fh)
 
 
-def is_eligible(path: Path) -> bool:
+def is_eligible(path: Path, root: Path) -> bool:
     if not path.is_file():
         return False
-    if any(part in SKIP_DIRS for part in path.parts):
+    try:
+        rel_parts = path.resolve().relative_to(root.resolve()).parts
+    except ValueError:
+        return False
+    if any(part in SKIP_DIRS for part in rel_parts):
         return False
     if path.suffix not in CODE_EXTS:
         return False
@@ -98,30 +102,23 @@ def discover_files(root: Path, target: str, mode: str, base: str) -> list[Path]:
             check=False,
         )
         if proc.returncode != 0:
-            print(
-                f"Warning: git base '{base}' not found; falling back to uncommitted changes against HEAD.",
-                file=sys.stderr,
-            )
-            proc = subprocess.run(
-                ["git", "diff", "--name-only", "--diff-filter=ACMR", "HEAD"],
-                cwd=root,
-                capture_output=True,
-                text=True,
-                check=False,
+            raise RuntimeError(
+                f"git diff failed for base '{base}': {proc.stderr.strip() or 'invalid ref'}. "
+                "Pass a valid --base ref (for example, origin/main or HEAD~1)."
             )
         files = []
         for line in proc.stdout.splitlines():
             p = (root / line.strip()).resolve()
-            if is_eligible(p):
+            if is_eligible(p, root):
                 files.append(p)
         return sorted(set(files))
 
     target_path = (root / target).resolve()
     if target_path.is_file():
-        return [target_path] if is_eligible(target_path) else []
+        return [target_path] if is_eligible(target_path, root) else []
     if not target_path.exists():
         return []
-    return sorted(p for p in target_path.rglob("*") if is_eligible(p))
+    return sorted(p for p in target_path.rglob("*") if is_eligible(p, root))
 
 
 def load_state(state_path: Path) -> dict[str, Any]:
@@ -149,7 +146,12 @@ def cmd_init(args: argparse.Namespace) -> int:
     state = load_state(state_path)
     existing: dict[str, dict[str, Any]] = state.get("files", {})
 
-    discovered = discover_files(root, args.target, args.mode, args.base)
+    try:
+        discovered = discover_files(root, args.target, args.mode, args.base)
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
     merged: dict[str, dict[str, Any]] = dict(existing)
     reused = 0
     queued = 0
