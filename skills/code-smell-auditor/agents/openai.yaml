@@ -1,0 +1,3 @@
+interface:
+  display_name: "Code Smell Auditor"
+  short_description: "Audits and refactors all 23 Refactoring.Guru code smells across pull requests and whole codebases using a..."

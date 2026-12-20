@@ -54,6 +54,9 @@ npx skills add mrishab/skills
 | **[`humanizer`](./skills/humanizer/SKILL.md)** | Chunks any prose/Markdown file and loops with `/goal` against all 87 `humzakt/ai-writing-markers` and all 13,116 Graphite AI Tells until every chunk is clean. | [skills/humanizer](./skills/humanizer/) |
 | **[`storyscope-check`](./skills/storyscope-check/SKILL.md)** | Audits prose against the StoryScope (UMD / Google DeepMind) AI narrative markers as a per-chunk checklist, reports hits, and applies structural, meaning-preserving fixes. | [skills/storyscope-check](./skills/storyscope-check/) |
 | **[`trishul-app-sync`](./skills/trishul-app-sync/SKILL.md)** | Synchronizes backend and frontend by building the backend, generating openapi.json, and generating type-safe TypeScript models & Orval hooks. | [skills/trishul-app-sync](./skills/trishul-app-sync/) |
+| **[`code-smell-auditor`](./skills/code-smell-auditor/SKILL.md)** | Audits and refactors all 23 Refactoring.Guru code smells across PRs and whole codebases using a deterministic Top-N drain loop, SARIF 2.1.0 output, and hash-keyed waivers. | [skills/code-smell-auditor](./skills/code-smell-auditor/) |
+| **[`code-style`](./skills/code-style/SKILL.md)** | Applies Martin Fowler's 66 Refactoring Catalog rules file by file across a module, PR diff, or entire codebase using a resumable SHA-256 queue loop. | [skills/code-style](./skills/code-style/) |
+| **[`ml-playground-audit`](./skills/ml-playground-audit/SKILL.md)** | Conducts deep product, UX, and mathematical/functional audits of client-side ML playgrounds with multi-perspective subagents and evidence-backed reports. | [skills/ml-playground-audit](./skills/ml-playground-audit/) |
 
 ---
 
