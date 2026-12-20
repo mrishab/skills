@@ -1,0 +1,114 @@
+---
+name: code-smell-auditor
+description: >-
+  Audits and refactors all 23 Refactoring.Guru code smells across pull requests
+  and whole codebases using a deterministic Top-N drain loop, SARIF 2.1.0
+  output, and hash-keyed waivers. Use when reviewing PRs for code quality,
+  reducing technical debt, scanning a repository for code smells, or running an
+  iterative refactoring workflow.
+version: 1.0.0
+author: Rishab Manocha
+tags: [refactoring, code-smells, static-analysis, sarif, clean-code]
+---
+
+# Code Smell Auditor
+
+Detects, triages, and refactors all 23 Refactoring.Guru code smells across pull requests and whole repositories using a deterministic pre-scan, staged Top-N drain loops, and hash-keyed waivers.
+
+## Trigger Criteria
+
+Activate this skill when the user asks to:
+
+- Audit a PR diff or entire codebase for code smells, bloaters, coupling, or technical debt.
+- Run an iterative or goal-loop refactoring pass across a repository.
+- Identify and fix specific Refactoring.Guru smells (for example, Long Method, Large Class, Feature Envy, Shotgun Surgery, Duplicate Code, or Message Chains).
+
+Do not activate this skill when:
+
+- Fixing SonarQube-specific Java/Spring rule IDs (use `fix-sonarqube` instead).
+- Enforcing a single React component LOC cap (use `loc-fitness` instead).
+- Writing greenfield features where no refactoring or review was requested.
+
+## Architecture and Reference Loading
+
+Keep context clean by loading only the reference file needed for the active phase:
+
+- Load [intra-file-smells.md](./references/intra-file-smells.md) for Phases 1 to 3 (12 local smells: Bloaters, Dispensables, and intra-file OO Abusers).
+- Load [cross-file-smells.md](./references/cross-file-smells.md) for Phases 4 and 5 (11 coupling, hierarchy, and git-history smells).
+
+Never load the entire repository into context. Always run `scripts/smell_cli.py` first to pinpoint exact file paths, line ranges, fingerprints, and metrics.
+
+## Execution Modes
+
+### Mode A: PR Ratchet (Default for Pull Requests)
+
+Run on changed files only so reviews finish in seconds and only flag newly introduced or touched smells:
+
+```bash
+python3 scripts/smell_cli.py --mode pr --base main --top 10 --format summary
+```
+
+Generate SARIF 2.1.0 for CI or inline annotations:
+
+```bash
+python3 scripts/smell_cli.py --mode pr --base main --format sarif --out .smell-audit/pr-findings.sarif
+```
+
+### Mode B: Whole-Codebase Top-N Drain Loop
+
+Run phases strictly in order so earlier phases shrink the codebase and prevent inverse-smell oscillation (such as Message Chains vs. Middle Man, or Large Class vs. Lazy Class):
+
+1. **Phase 1 (Shrink):** `dead-code`, `duplicate-code`
+2. **Phase 2 (Bloaters):** `long-method`, `large-class`, `long-parameter-list`, `data-clumps`, `primitive-obsession`
+3. **Phase 3 (OO Abusers and Dispensables):** `switch-statements`, `temporary-field`, `refused-bequest`, `data-class`, `lazy-class`, `speculative-generality`, `comments`
+4. **Phase 4 (Couplers):** `feature-envy`, `inappropriate-intimacy`, `message-chains`, `middle-man`, `alternative-classes-with-different-interfaces`, `incomplete-library-class`
+5. **Phase 5 (Git-History One-Shot):** `divergent-change`, `shotgun-surgery`, `parallel-inheritance-hierarchies`
+
+Run one phase at a time with `--top N` (default `N=5` for auto-refactoring, `N=10` for audit):
+
+```bash
+python3 scripts/smell_cli.py --mode repo --root . --phase 2 --top 5 --format summary
+```
+
+Phase 5 relies on `git log` history, which does not clear when working-tree files change. Run Phase 5 as a single-pass architectural review and record resolved or accepted items in `.smell-waivers.json`.
+
+## Step-by-Step Remediation Loop
+
+For each batch returned by `smell_cli.py`:
+
+1. **Verify green baseline:** Run the repository's linter, typechecker, and unit tests before editing. If a target file has zero test coverage, add a characterization test first or report it as audit-only.
+2. **Check the When to Ignore gate:** Read the smell's entry in `references/`. If the occurrence is an intentional pattern (for example, Factory `switch`, Proxy/Decorator `middle-man`, Strategy/Visitor `feature-envy`, or a *why* comment), record a hash-keyed waiver instead of refactoring:
+
+```bash
+python3 scripts/smell_cli.py --add-waiver \
+  --rule-id smell/middle-man \
+  --fingerprint <partialFingerprint> \
+  --file <path> \
+  --reason "Intentional Proxy pattern decoupling payment gateway"
+```
+
+3. **Apply minimal idiomatic refactoring:** Use the recommended treatment from `references/` (for example, Extract Method, Extract Class, Introduce Parameter Object, Move Method, Hide Delegate).
+4. **Re-scan and test:** Re-run `smell_cli.py` on the modified files to confirm the finding cleared and no inverse smell was introduced. Run the project's formatter, linter, typecheck, and targeted tests.
+5. **Commit or roll back:** Make one atomic commit per fixed smell or cohesive module (`refactor(scope): <treatment> [<smell-id>]`). If tests or lint fail twice on the same symbol, run `git checkout -- <files>` to roll back and log the item for human review.
+6. **Repeat until drained:** Continue running the phase command until it returns 0 findings, hits the PR diff cap (maximum 10 files or 400 changed LOC per PR), or repeats the same `progress_hash` twice in a row.
+
+## Hard Rules and Anti-Patterns
+
+- **No metric gaming:** Never cram statements onto one line, strip blank lines, or delete assertions just to drop LOC below a threshold.
+- **No blind suppressions:** Never insert broad linter disables (`eslint-disable`, `# noqa`, `@SuppressWarnings`) to silence findings. Every waiver in `.smell-waivers.json` requires a concrete technical reason tied to the smell's When to Ignore criteria.
+- **No mega-PRs:** Cap each autonomous refactoring PR to a single phase, at most 10 files, and at most 400 LOC diff so reviewers can verify safety.
+- **Circuit breaker:** Stop the loop immediately if `progress_hash` does not change between two consecutive runs, preventing infinite loops on unfixable items.
+
+## Verification
+
+Before concluding any audit or refactoring pass, confirm:
+
+```bash
+# 1. Confirm remaining findings in the active phase decreased (or reached 0)
+python3 scripts/smell_cli.py --mode repo --root . --phase <active-phase> --top 10 --format summary
+
+# 2. Confirm SARIF output validates cleanly when requested
+python3 scripts/smell_cli.py --mode pr --base main --format sarif --out .smell-audit/findings.sarif
+```
+
+Also run the target repository's own test suite, typechecker, and linter and confirm all checks exit 0.
