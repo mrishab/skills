@@ -140,9 +140,21 @@ def compute_progress_hash(pending: list[tuple[str, dict[str, Any]]]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
 
 
-def cmd_init(args: argparse.Namespace) -> int:
+def _resolve_state_path(args: argparse.Namespace) -> tuple[Path, Path]:
     root = Path(args.root).resolve()
-    state_path = (root / args.state).resolve()
+    return root, (root / args.state).resolve()
+
+
+def _load_required_state(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]] | None:
+    root, state_path = _resolve_state_path(args)
+    if not state_path.exists():
+        print("Error: state file not found. Run `queue_cli.py init` first.", file=sys.stderr)
+        return None
+    return root, state_path, load_state(state_path)
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    root, state_path = _resolve_state_path(args)
     state = load_state(state_path)
     existing: dict[str, dict[str, Any]] = state.get("files", {})
 
@@ -189,13 +201,10 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_next(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    state_path = (root / args.state).resolve()
-    if not state_path.exists():
-        print("Error: state file not found. Run `queue_cli.py init` first.", file=sys.stderr)
+    loaded = _load_required_state(args)
+    if loaded is None:
         return 2
-
-    state = load_state(state_path)
+    _, _, state = loaded
     files: dict[str, dict[str, Any]] = state.get("files", {})
     pending = sorted(
         ((k, v) for k, v in files.items() if v.get("status") == "pending"),
@@ -228,13 +237,10 @@ def cmd_next(args: argparse.Namespace) -> int:
 
 
 def cmd_complete(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    state_path = (root / args.state).resolve()
-    if not state_path.exists():
-        print("Error: state file not found. Run `queue_cli.py init` first.", file=sys.stderr)
+    loaded = _load_required_state(args)
+    if loaded is None:
         return 2
-
-    state = load_state(state_path)
+    root, state_path, state = loaded
     files: dict[str, dict[str, Any]] = state.get("files", {})
     try:
         rel = str((root / args.file).resolve().relative_to(root))
@@ -268,8 +274,7 @@ def cmd_complete(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    state_path = (root / args.state).resolve()
+    _, state_path = _resolve_state_path(args)
     if not state_path.exists():
         print("No active queue state found.")
         return 0

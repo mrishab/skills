@@ -150,6 +150,19 @@ EXEMPT_LAZY_BASES = (
     "StrEnum",
 )
 
+GENERIC_FUNC_DECL_RE = re.compile(
+    r"^\s*(?:(?:export|default|public|private|protected|internal|static|async|override|final|virtual|suspend)\s+)*"
+    r"(?:function\s+|def\s+|func\s+|fn\s+|fun\s+|[\w<>\[\], ?]+\s+)"
+    r"([A-Za-z_]\w*)\s*(?:<[^>{}()]*>)?\s*\(([^()]{15,})\)\s*(?::\s*[^={;]+)?\s*(?:\{|=>|:)"
+)
+
+
+@dataclass(frozen=True)
+class ScanContext:
+    rel_path: str
+    lines: list[str]
+    active: set[str]
+
 
 @dataclass
 class Finding:
@@ -310,46 +323,35 @@ def _check_feature_envy(
     )
 
 
-def _check_function_smells(
+def _check_long_method_and_params(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
-    rel_path: str,
-    lines: list[str],
-    active: set[str],
-    is_method: bool,
-    param_sets: list[tuple[str, int, str, tuple[str, ...]]],
+    ctx: ScanContext,
+    params: list[str],
+    loc: int,
+    snippet: str,
 ) -> list[Finding]:
     findings: list[Finding] = []
     start = node.lineno
     end = getattr(node, "end_lineno", start)
-    loc = end - start + 1
-    snippet = "\n".join(lines[start - 1 : min(end, start + 30)])
-    raw_args = [a.arg for a in node.args.args]
-    params = [a for a in raw_args if a not in ("self", "cls")] + [
-        a.arg for a in node.args.kwonlyargs
-    ]
-    if len(params) >= 3:
-        param_sets.append((rel_path, start, node.name, tuple(sorted(params))))
-
-    if "long-method" in active and loc > 40:
+    if "long-method" in ctx.active and loc > 40:
         findings.append(
             Finding(
                 smell_id="long-method",
-                file=rel_path,
+                file=ctx.rel_path,
                 start_line=start,
                 end_line=end,
                 symbol=node.name,
                 message=f"Method '{node.name}' is {loc} lines (threshold: 40).",
                 score=float(loc),
                 evidence={"loc": loc},
-                fingerprint=compute_fingerprint("long-method", rel_path, node.name, snippet),
+                fingerprint=compute_fingerprint("long-method", ctx.rel_path, node.name, snippet),
             )
         )
-
-    if "long-parameter-list" in active and len(params) > 4:
+    if "long-parameter-list" in ctx.active and len(params) > 4:
         findings.append(
             Finding(
                 smell_id="long-parameter-list",
-                file=rel_path,
+                file=ctx.rel_path,
                 start_line=start,
                 end_line=start,
                 symbol=node.name,
@@ -357,88 +359,132 @@ def _check_function_smells(
                 score=float(len(params)),
                 evidence={"param_count": len(params), "params": params},
                 fingerprint=compute_fingerprint(
-                    "long-parameter-list", rel_path, node.name, ",".join(params)
+                    "long-parameter-list", ctx.rel_path, node.name, ",".join(params)
                 ),
             )
         )
+    return findings
 
-    if "comments" in active and loc >= 10:
-        comment_lines = sum(1 for ln in lines[start:end] if ln.strip().startswith("#"))
-        ratio = comment_lines / max(1, loc)
-        if comment_lines >= 5 and ratio > 0.25:
-            findings.append(
-                Finding(
-                    smell_id="comments",
-                    file=rel_path,
-                    start_line=start,
-                    end_line=end,
+
+def _check_function_comments(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    ctx: ScanContext,
+    loc: int,
+    snippet: str,
+) -> Finding | None:
+    if "comments" not in ctx.active or loc < 10:
+        return None
+    start = node.lineno
+    end = getattr(node, "end_lineno", start)
+    comment_lines = sum(1 for ln in ctx.lines[start:end] if ln.strip().startswith("#"))
+    ratio = comment_lines / max(1, loc)
+    if comment_lines < 5 or ratio <= 0.25:
+        return None
+    return Finding(
+        smell_id="comments",
+        file=ctx.rel_path,
+        start_line=start,
+        end_line=end,
+        symbol=node.name,
+        message=f"Method '{node.name}' has {comment_lines} inline comments ({ratio:.0%}).",
+        score=ratio * 100,
+        evidence={"comment_lines": comment_lines, "ratio": round(ratio, 2)},
+        fingerprint=compute_fingerprint("comments", ctx.rel_path, node.name, snippet),
+    )
+
+
+def _check_inappropriate_intimacy(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    ctx: ScanContext,
+) -> Finding | None:
+    if "inappropriate-intimacy" not in ctx.active:
+        return None
+    priv_hits = sorted(
+        {
+            f"{sub.value.id}.{sub.attr}"
+            for sub in ast.walk(node)
+            if isinstance(sub, ast.Attribute)
+            and isinstance(sub.value, ast.Name)
+            and sub.value.id not in ("self", "cls")
+            and sub.attr.startswith("_")
+            and not sub.attr.startswith("__")
+        }
+    )
+    if not priv_hits:
+        return None
+    end = getattr(node, "end_lineno", node.lineno)
+    return Finding(
+        smell_id="inappropriate-intimacy",
+        file=ctx.rel_path,
+        start_line=node.lineno,
+        end_line=end,
+        symbol=node.name,
+        message=f"Accesses private member(s) of another object: {', '.join(priv_hits[:3])}.",
+        score=float(len(priv_hits)),
+        evidence={"private_accesses": priv_hits},
+        fingerprint=compute_fingerprint(
+            "inappropriate-intimacy", ctx.rel_path, node.name, ",".join(priv_hits)
+        ),
+    )
+
+
+def _check_switch_statements(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    ctx: ScanContext,
+) -> Finding | None:
+    if "switch-statements" not in ctx.active:
+        return None
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.If):
+            depth, cur = 1, sub
+            while len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
+                depth += 1
+                cur = cur.orelse[0]
+            if depth >= 4:
+                return Finding(
+                    smell_id="switch-statements",
+                    file=ctx.rel_path,
+                    start_line=sub.lineno,
+                    end_line=getattr(sub, "end_lineno", sub.lineno),
                     symbol=node.name,
-                    message=f"Method '{node.name}' has {comment_lines} inline comments ({ratio:.0%}).",
-                    score=ratio * 100,
-                    evidence={"comment_lines": comment_lines, "ratio": round(ratio, 2)},
-                    fingerprint=compute_fingerprint("comments", rel_path, node.name, snippet),
-                )
-            )
-
-    if "feature-envy" in active and is_method:
-        envy = _check_feature_envy(node, rel_path, snippet, params)
-        if envy:
-            findings.append(envy)
-
-    if "inappropriate-intimacy" in active:
-        priv_hits = sorted(
-            {
-                f"{sub.value.id}.{sub.attr}"
-                for sub in ast.walk(node)
-                if isinstance(sub, ast.Attribute)
-                and isinstance(sub.value, ast.Name)
-                and sub.value.id not in ("self", "cls")
-                and sub.attr.startswith("_")
-                and not sub.attr.startswith("__")
-            }
-        )
-        if priv_hits:
-            findings.append(
-                Finding(
-                    smell_id="inappropriate-intimacy",
-                    file=rel_path,
-                    start_line=start,
-                    end_line=end,
-                    symbol=node.name,
-                    message=f"Accesses private member(s) of another object: {', '.join(priv_hits[:3])}.",
-                    score=float(len(priv_hits)),
-                    evidence={"private_accesses": priv_hits},
+                    message=f"Long if/elif chain ({depth} branches) in '{node.name}'.",
+                    score=float(depth),
+                    evidence={"branches": depth},
                     fingerprint=compute_fingerprint(
-                        "inappropriate-intimacy", rel_path, node.name, ",".join(priv_hits)
+                        "switch-statements", ctx.rel_path, node.name, ctx.lines[sub.lineno - 1]
                     ),
                 )
-            )
+    return None
 
-    if "switch-statements" in active:
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.If):
-                depth, cur = 1, sub
-                while len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
-                    depth += 1
-                    cur = cur.orelse[0]
-                if depth >= 4:
-                    findings.append(
-                        Finding(
-                            smell_id="switch-statements",
-                            file=rel_path,
-                            start_line=sub.lineno,
-                            end_line=getattr(sub, "end_lineno", sub.lineno),
-                            symbol=node.name,
-                            message=f"Long if/elif chain ({depth} branches) in '{node.name}'.",
-                            score=float(depth),
-                            evidence={"branches": depth},
-                            fingerprint=compute_fingerprint(
-                                "switch-statements", rel_path, node.name, lines[sub.lineno - 1]
-                            ),
-                        )
-                    )
-                    break
 
+def _check_function_smells(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    ctx: ScanContext,
+    is_method: bool,
+    param_sets: list[tuple[str, int, str, tuple[str, ...]]],
+) -> list[Finding]:
+    start = node.lineno
+    end = getattr(node, "end_lineno", start)
+    loc = end - start + 1
+    snippet = "\n".join(ctx.lines[start - 1 : min(end, start + 30)])
+    raw_args = [a.arg for a in node.args.args]
+    params = [a for a in raw_args if a not in ("self", "cls")] + [
+        a.arg for a in node.args.kwonlyargs
+    ]
+    if len(params) >= 3:
+        param_sets.append((ctx.rel_path, start, node.name, tuple(sorted(params))))
+
+    findings = _check_long_method_and_params(node, ctx, params, loc, snippet)
+    for finding in (
+        _check_function_comments(node, ctx, loc, snippet),
+        _check_feature_envy(node, ctx.rel_path, snippet, params)
+        if "feature-envy" in ctx.active and is_method
+        else None,
+        _check_inappropriate_intimacy(node, ctx),
+        _check_switch_statements(node, ctx),
+    ):
+        if finding:
+            findings.append(finding)
     return findings
 
 
@@ -454,11 +500,42 @@ def _is_dto_or_exempt_class(node: ast.ClassDef, bases: list[str]) -> bool:
     return False
 
 
+def _check_middle_man(
+    node: ast.ClassDef,
+    ctx: ScanContext,
+    methods: list[ast.FunctionDef | ast.AsyncFunctionDef],
+    snippet: str,
+) -> Finding | None:
+    if "middle-man" not in ctx.active or len(methods) < 3:
+        return None
+    non_dunder = [m for m in methods if not m.name.startswith("__")]
+    delegating = sum(
+        1
+        for m in non_dunder
+        if len(m.body) == 1
+        and isinstance(m.body[0], ast.Return)
+        and isinstance(m.body[0].value, ast.Call)
+        and isinstance(m.body[0].value.func, ast.Attribute)
+    )
+    if len(non_dunder) < 3 or (delegating / len(non_dunder)) < 0.5:
+        return None
+    end = getattr(node, "end_lineno", node.lineno)
+    return Finding(
+        smell_id="middle-man",
+        file=ctx.rel_path,
+        start_line=node.lineno,
+        end_line=end,
+        symbol=node.name,
+        message=f"Class '{node.name}' delegates {delegating}/{len(non_dunder)} methods directly.",
+        score=float(delegating),
+        evidence={"delegating": delegating, "total": len(non_dunder)},
+        fingerprint=compute_fingerprint("middle-man", ctx.rel_path, node.name, snippet),
+    )
+
+
 def _check_class_smells(
     node: ast.ClassDef,
-    rel_path: str,
-    lines: list[str],
-    active: set[str],
+    ctx: ScanContext,
     bases_out: list[tuple[str, str, str, int]],
 ) -> list[Finding]:
     findings: list[Finding] = []
@@ -468,41 +545,41 @@ def _check_class_smells(
     methods = [n for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     bases = [ast.unparse(b) for b in node.bases] if hasattr(ast, "unparse") else []
     for b in bases:
-        bases_out.append((b, node.name, rel_path, start))
+        bases_out.append((b, node.name, ctx.rel_path, start))
 
-    snippet = "\n".join(lines[start - 1 : min(end, start + 25)])
-    if "large-class" in active and (loc > 300 or len(methods) > 15):
+    snippet = "\n".join(ctx.lines[start - 1 : min(end, start + 25)])
+    if "large-class" in ctx.active and (loc > 300 or len(methods) > 15):
         findings.append(
             Finding(
                 smell_id="large-class",
-                file=rel_path,
+                file=ctx.rel_path,
                 start_line=start,
                 end_line=end,
                 symbol=node.name,
                 message=f"Class '{node.name}' has {loc} lines and {len(methods)} methods.",
                 score=float(loc + len(methods) * 10),
                 evidence={"loc": loc, "methods": len(methods)},
-                fingerprint=compute_fingerprint("large-class", rel_path, node.name, snippet),
+                fingerprint=compute_fingerprint("large-class", ctx.rel_path, node.name, snippet),
             )
         )
 
-    if "lazy-class" in active and loc < 15 and len(methods) <= 1:
+    if "lazy-class" in ctx.active and loc < 15 and len(methods) <= 1:
         if not _is_dto_or_exempt_class(node, bases):
             findings.append(
                 Finding(
                     smell_id="lazy-class",
-                    file=rel_path,
+                    file=ctx.rel_path,
                     start_line=start,
                     end_line=end,
                     symbol=node.name,
                     message=f"Class '{node.name}' has only {len(methods)} method(s) and {loc} lines.",
                     score=float(20 - loc),
                     evidence={"loc": loc, "methods": len(methods)},
-                    fingerprint=compute_fingerprint("lazy-class", rel_path, node.name, snippet),
+                    fingerprint=compute_fingerprint("lazy-class", ctx.rel_path, node.name, snippet),
                 )
             )
 
-    if "refused-bequest" in active and bases:
+    if "refused-bequest" in ctx.active and bases:
         refused = [
             m.name for m in methods if len(m.body) == 1 and isinstance(m.body[0], (ast.Pass, ast.Raise))
         ]
@@ -510,42 +587,20 @@ def _check_class_smells(
             findings.append(
                 Finding(
                     smell_id="refused-bequest",
-                    file=rel_path,
+                    file=ctx.rel_path,
                     start_line=start,
                     end_line=end,
                     symbol=node.name,
                     message=f"Subclass '{node.name}' has empty/raising overrides: {', '.join(refused)}.",
                     score=float(len(refused)),
                     evidence={"refused_methods": refused},
-                    fingerprint=compute_fingerprint("refused-bequest", rel_path, node.name, ",".join(refused)),
+                    fingerprint=compute_fingerprint("refused-bequest", ctx.rel_path, node.name, ",".join(refused)),
                 )
             )
 
-    if "middle-man" in active and len(methods) >= 3:
-        non_dunder = [m for m in methods if not m.name.startswith("__")]
-        delegating = sum(
-            1
-            for m in non_dunder
-            if len(m.body) == 1
-            and isinstance(m.body[0], ast.Return)
-            and isinstance(m.body[0].value, ast.Call)
-            and isinstance(m.body[0].value.func, ast.Attribute)
-        )
-        if len(non_dunder) >= 3 and (delegating / len(non_dunder)) >= 0.5:
-            findings.append(
-                Finding(
-                    smell_id="middle-man",
-                    file=rel_path,
-                    start_line=start,
-                    end_line=end,
-                    symbol=node.name,
-                    message=f"Class '{node.name}' delegates {delegating}/{len(non_dunder)} methods directly.",
-                    score=float(delegating),
-                    evidence={"delegating": delegating, "total": len(non_dunder)},
-                    fingerprint=compute_fingerprint("middle-man", rel_path, node.name, snippet),
-                )
-            )
-
+    middle_man = _check_middle_man(node, ctx, methods, snippet)
+    if middle_man:
+        findings.append(middle_man)
     return findings
 
 
@@ -590,15 +645,14 @@ def scan_python_file(
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
 
+    ctx = ScanContext(rel_path=rel_path, lines=lines, active=active)
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             raw_args = [a.arg for a in node.args.args]
             is_method = id(node) in class_methods and bool(raw_args) and raw_args[0] in ("self", "cls")
-            findings.extend(
-                _check_function_smells(node, rel_path, lines, active, is_method, meta["param_sets"])
-            )
+            findings.extend(_check_function_smells(node, ctx, is_method, meta["param_sets"]))
         elif isinstance(node, ast.ClassDef):
-            findings.extend(_check_class_smells(node, rel_path, lines, active, meta["bases"]))
+            findings.extend(_check_class_smells(node, ctx, meta["bases"]))
 
     if "message-chains" in active:
         findings.extend(
@@ -637,16 +691,11 @@ def scan_generic_file(rel_path: str, lines: list[str], active: set[str]) -> list
                     )
 
     if "long-parameter-list" in active:
-        decl_re = re.compile(
-            r"^\s*(?:(?:export|default|public|private|protected|internal|static|async|override|final|virtual|suspend)\s+)*"
-            r"(?:function\s+|def\s+|func\s+|fn\s+|fun\s+|[\w<>\[\], ?]+\s+)"
-            r"([A-Za-z_]\w*)\s*(?:<[^>{}()]*>)?\s*\(([^()]{15,})\)\s*(?::\s*[^={;]+)?\s*(?:\{|=>|:)"
-        )
         for idx, line in enumerate(lines, start=1):
             stripped = line.strip()
             if not stripped or stripped.startswith(("//", "*", "#")):
                 continue
-            m = decl_re.match(line)
+            m = GENERIC_FUNC_DECL_RE.match(line)
             if not m:
                 continue
             name, raw_params = m.group(1), m.group(2)
@@ -670,7 +719,9 @@ def scan_generic_file(rel_path: str, lines: list[str], active: set[str]) -> list
     return findings
 
 
-def scan_duplicates(root: Path, files: list[Path], min_lines: int = 6) -> list[Finding]:
+def _collect_duplicate_buckets(
+    root: Path, files: list[Path], min_lines: int
+) -> dict[str, list[tuple[str, int, int, str]]]:
     buckets: dict[str, list[tuple[str, int, int, str]]] = defaultdict(list)
     for p in files:
         rel = str(p.relative_to(root))
@@ -690,8 +741,12 @@ def scan_duplicates(root: Path, files: list[Path], min_lines: int = 6) -> list[F
                 continue
             digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
             buckets[digest].append((rel, window[0][0], window[-1][0], text))
+    return buckets
 
-    # Merge overlapping clone windows per (file_a, file_b) pair
+
+def _merge_duplicate_ranges(
+    buckets: dict[str, list[tuple[str, int, int, str]]]
+) -> list[Finding]:
     pair_ranges: dict[tuple[str, str], list[tuple[int, int, int, int]]] = defaultdict(list)
     for hits in buckets.values():
         if len(hits) < 2:
@@ -731,23 +786,15 @@ def scan_duplicates(root: Path, files: list[Path], min_lines: int = 6) -> list[F
     return findings
 
 
-def scan_git_history(
-    root: Path, active: set[str], allowed_files: set[str] | None = None
-) -> list[Finding]:
-    findings: list[Finding] = []
-    proc = subprocess.run(
-        ["git", "log", "--since=6 months ago", "--name-only", "--pretty=format:COMMIT:%H"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return findings
+def scan_duplicates(root: Path, files: list[Path], min_lines: int = 6) -> list[Finding]:
+    buckets = _collect_duplicate_buckets(root, files, min_lines)
+    return _merge_duplicate_ranges(buckets)
 
+
+def _parse_git_commits(stdout: str) -> list[list[str]]:
     commits: list[list[str]] = []
     current: list[str] = []
-    for line in proc.stdout.splitlines():
+    for line in stdout.splitlines():
         if line.startswith("COMMIT:"):
             if current:
                 commits.append(current)
@@ -756,7 +803,12 @@ def scan_git_history(
             current.append(line.strip())
     if current:
         commits.append(current)
+    return commits
 
+
+def _compute_churn_and_cochange(
+    commits: list[list[str]],
+) -> tuple[Counter[str], dict[str, Counter[str]]]:
     churn: Counter[str] = Counter()
     cochange: dict[str, Counter[str]] = defaultdict(Counter)
     for cfiles in commits:
@@ -768,50 +820,85 @@ def scan_git_history(
                 for other in unique:
                     if f != other:
                         cochange[f][other] += 1
+    return churn, cochange
 
+
+def _find_divergent_change(
+    root: Path, churn: Counter[str], allowed_files: set[str] | None
+) -> list[Finding]:
+    findings: list[Finding] = []
+    for f, count in churn.most_common(50):
+        if allowed_files is not None and f not in allowed_files:
+            continue
+        if count >= 15 and (root / f).is_file():
+            findings.append(
+                Finding(
+                    smell_id="divergent-change",
+                    file=f,
+                    start_line=1,
+                    end_line=1,
+                    symbol=Path(f).name,
+                    message=f"File '{f}' changed in {count} commits over 6 months (high churn).",
+                    score=float(count),
+                    evidence={"commits_6m": count},
+                    fingerprint=compute_fingerprint("divergent-change", f, Path(f).name, f),
+                )
+            )
+    return findings
+
+
+def _find_shotgun_surgery(
+    root: Path,
+    churn: Counter[str],
+    cochange: dict[str, Counter[str]],
+    allowed_files: set[str] | None,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    for f, peers in cochange.items():
+        if allowed_files is not None and f not in allowed_files:
+            continue
+        total = churn[f]
+        if total < 5 or not (root / f).is_file():
+            continue
+        coupled = [p for p, cnt in peers.items() if cnt / total >= 0.5]
+        if len(coupled) >= 4:
+            findings.append(
+                Finding(
+                    smell_id="shotgun-surgery",
+                    file=f,
+                    start_line=1,
+                    end_line=1,
+                    symbol=Path(f).name,
+                    message=f"Editing '{f}' co-changes {len(coupled)} other files in >=50% of commits.",
+                    score=float(len(coupled)),
+                    evidence={"coupled_files": coupled[:8], "commits": total},
+                    fingerprint=compute_fingerprint(
+                        "shotgun-surgery", f, Path(f).name, ",".join(sorted(coupled[:8]))
+                    ),
+                )
+            )
+    return findings
+
+
+def scan_git_history(
+    root: Path, active: set[str], allowed_files: set[str] | None = None
+) -> list[Finding]:
+    proc = subprocess.run(
+        ["git", "log", "--since=6 months ago", "--name-only", "--pretty=format:COMMIT:%H"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+
+    churn, cochange = _compute_churn_and_cochange(_parse_git_commits(proc.stdout))
+    findings: list[Finding] = []
     if "divergent-change" in active:
-        for f, count in churn.most_common(50):
-            if allowed_files is not None and f not in allowed_files:
-                continue
-            if count >= 15 and (root / f).is_file():
-                findings.append(
-                    Finding(
-                        smell_id="divergent-change",
-                        file=f,
-                        start_line=1,
-                        end_line=1,
-                        symbol=Path(f).name,
-                        message=f"File '{f}' changed in {count} commits over 6 months (high churn).",
-                        score=float(count),
-                        evidence={"commits_6m": count},
-                        fingerprint=compute_fingerprint("divergent-change", f, Path(f).name, f),
-                    )
-                )
-
+        findings.extend(_find_divergent_change(root, churn, allowed_files))
     if "shotgun-surgery" in active:
-        for f, peers in cochange.items():
-            if allowed_files is not None and f not in allowed_files:
-                continue
-            total = churn[f]
-            if total < 5 or not (root / f).is_file():
-                continue
-            coupled = [p for p, cnt in peers.items() if cnt / total >= 0.5]
-            if len(coupled) >= 4:
-                findings.append(
-                    Finding(
-                        smell_id="shotgun-surgery",
-                        file=f,
-                        start_line=1,
-                        end_line=1,
-                        symbol=Path(f).name,
-                        message=f"Editing '{f}' co-changes {len(coupled)} other files in >=50% of commits.",
-                        score=float(len(coupled)),
-                        evidence={"coupled_files": coupled[:8], "commits": total},
-                        fingerprint=compute_fingerprint(
-                            "shotgun-surgery", f, Path(f).name, ",".join(sorted(coupled[:8]))
-                        ),
-                    )
-                )
+        findings.extend(_find_shotgun_surgery(root, churn, cochange, allowed_files))
     return findings
 
 
