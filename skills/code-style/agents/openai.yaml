@@ -1,0 +1,3 @@
+interface:
+  display_name: "Code Style"
+  short_description: "Applies Martin Fowler's 66 Refactoring Catalog rules file by file across a target module, PR diff, or entire..."
