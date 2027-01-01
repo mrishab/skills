@@ -54,6 +54,7 @@ npx skills add mrishab/skills
 | **[`humanizer`](./skills/humanizer/SKILL.md)** | Chunks any prose/Markdown file and loops with `/goal` against all 87 `humzakt/ai-writing-markers` and all 13,116 Graphite AI Tells until every chunk is clean. | [skills/humanizer](./skills/humanizer/) |
 | **[`storyscope-check`](./skills/storyscope-check/SKILL.md)** | Audits prose against the StoryScope (UMD / Google DeepMind) AI narrative markers as a per-chunk checklist, reports hits, and applies structural, meaning-preserving fixes. | [skills/storyscope-check](./skills/storyscope-check/) |
 | **[`trishul-app-sync`](./skills/trishul-app-sync/SKILL.md)** | Synchronizes backend and frontend by building the backend, generating openapi.json, and generating type-safe TypeScript models & Orval hooks. | [skills/trishul-app-sync](./skills/trishul-app-sync/) |
+| **[`app-audit`](./skills/app-audit/SKILL.md)** | Conducts deep product, UX, and functional audits of any interactive application with multi-perspective subagents, independent verification, and pluggable domain packs (e.g., ML playgrounds). | [skills/app-audit](./skills/app-audit/) |
 
 ---
 
