@@ -35,6 +35,9 @@ Keep context clean by loading only the reference file needed for the active phas
 
 - Load [intra-file-smells.md](./references/intra-file-smells.md) for Phases 1 to 3 local smells (Bloaters, Dispensables, and intra-file OO Abusers).
 - Load [cross-file-smells.md](./references/cross-file-smells.md) for Phase 3 hierarchy/generality smells (`refused-bequest`, `speculative-generality`) plus Phases 4 and 5 (coupling and git-history smells).
+- Load [refactoring-catalog.md](./references/refactoring-catalog.md) for all 66 Martin Fowler refactoring rules from `https://refactoring.com/catalog/` (with URLs, aliases, inverses, tags, and book editions) when choosing treatments during remediation.
+
+Each reference entry covers all Refactoring.Guru sections: **Signs and Symptoms**, **Reasons for the Problem**, **Treatment**, **Payoff**, **Performance** (only `long-method` has one upstream; all others are explicitly marked `Not listed on Refactoring.Guru.`), and **When to Ignore** (13 upstream, 10 labeled as skill heuristics), plus **Deterministic Check**.
 
 Never load the entire repository into context. Always run `<skill-dir>/scripts/smell_cli.py` (resolved relative to this installed skill directory) first to pinpoint exact file paths, line ranges, fingerprints, and metrics.
 
