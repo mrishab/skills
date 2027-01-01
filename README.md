@@ -56,6 +56,7 @@ npx skills add mrishab/skills
 | **[`trishul-app-sync`](./skills/trishul-app-sync/SKILL.md)** | Synchronizes backend and frontend by building the backend, generating openapi.json, and generating type-safe TypeScript models & Orval hooks. | [skills/trishul-app-sync](./skills/trishul-app-sync/) |
 | **[`code-smell-auditor`](./skills/code-smell-auditor/SKILL.md)** | Audits and refactors all 23 Refactoring.Guru code smells across PRs and whole codebases using a deterministic Top-N drain loop, SARIF 2.1.0 output, and hash-keyed waivers. | [skills/code-smell-auditor](./skills/code-smell-auditor/) |
 | **[`code-style`](./skills/code-style/SKILL.md)** | Applies Martin Fowler's 66 Refactoring Catalog rules file by file across a module, PR diff, or entire codebase using a resumable SHA-256 queue loop. | [skills/code-style](./skills/code-style/) |
+| **[`app-audit`](./skills/app-audit/SKILL.md)** | Conducts deep product, UX, and functional audits of any interactive application with multi-perspective subagents, independent verification, and pluggable domain packs (e.g., ML playgrounds). | [skills/app-audit](./skills/app-audit/) |
 
 ---
 
