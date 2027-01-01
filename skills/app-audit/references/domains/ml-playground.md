@@ -70,12 +70,12 @@ Given a binary confusion matrix (`TP`, `FN`, `FP`, `TN`):
 - `Precision = TP / (TP + FP)` (guard against `TP + FP = 0`)
 - `Recall = TP / (TP + FN)`
 - `F1 = 2 * Precision * Recall / (Precision + Recall) = 2 * TP / (2 * TP + FP + FN)`
-- `Log Loss = -(1/N) * sum(y_i * log(p_i) + (1 - y_i) * log(1 - p_i))`
+- `Log Loss = -(1/N) * sum(y_i * log(p_i) + (1 - y_i) * log(1 - p_i))` *(clip `p_i` to `[eps, 1 - eps]`, e.g. `eps = 1e-15`, to avoid `log(0)` producing `NaN`/`Infinity`)*
 
-**Minimal Test Case (6 samples, threshold `0.50`)**:
-- `Y = [1, 1, 1, 0, 0, 0]`
-- `P_hat = [0.90, 0.80, 0.40, 0.70, 0.20, 0.10]` -> `Y_hat = [1, 1, 0, 1, 0, 0]`
-- Expected: `TP = 2, FN = 1, FP = 1, TN = 2` -> `Accuracy = 4/6 ≈ 0.6667`, `Precision = 2/3 ≈ 0.6667`, `Recall = 2/3 ≈ 0.6667`, `F1 = 4/6 ≈ 0.6667`.
+**Minimal Test Case (8 samples, threshold `0.50`, asymmetric so all 4 metrics differ)**:
+- `Y = [1, 1, 1, 0, 0, 0, 0, 0]`
+- `P_hat = [0.90, 0.80, 0.40, 0.70, 0.60, 0.30, 0.20, 0.10]` -> `Y_hat = [1, 1, 0, 1, 1, 0, 0, 0]`
+- Expected: `TP = 2, FN = 1, FP = 2, TN = 3` -> `Accuracy = 5/8 = 0.6250`, `Precision = 2/4 = 0.5000`, `Recall = 2/3 ≈ 0.6667`, `F1 = 4/7 ≈ 0.5714`.
 
 **Common failure modes**: displaying train score as validation/test score; `F1` showing `NaN` when `TP + FP = 0`; swapping positive/negative class convention between precision and recall.
 
@@ -96,8 +96,8 @@ Given a binary confusion matrix (`TP`, `FN`, `FP`, `TN`):
 ### Clustering (K-Means Inertia / WCSS)
 
 - `WCSS = sum_k sum_{x in C_k} ||x - mu_k||^2`
-- For `K = 1`, `WCSS = dataset variance * N`.
-- For `K = N` (distinct points), `WCSS = 0`. Any non-zero value is defective.
+- For `K = 1`, `WCSS = N * sum_d Var_pop(x_d)` (sum of per-feature population variances times `N`).
+- For `K = N` (distinct points with distinct initial centroids, e.g., k-means++), `WCSS = 0`. Any non-zero value is defective.
 
 ### Geometric & Decision-Boundary Integrity
 

@@ -43,15 +43,17 @@ Use this skeleton for the final consolidated deliverable. Every section from A t
 ## B. Critical Findings (P0 & P1)
 
 ### [CRIT-01] <Title>
-- **Category**: Functional | Correctness | Visualization | Accessibility
+- **Classification**: Observed Defect | Verified Correctness Defect | Observed UX Friction
+- **Category**: Functional | UX & Interaction | Correctness | Visualization | Accessibility
 - **Severity**: P0 | P1
 - **Location**: <Screen / Route / Control>
+- **Confidence**: High | Medium | Low
 - **User Perspective**: <User intent>
 - **Observation**: <What actually happened>
 - **Why It Matters**: <Impact>
 - **Independent Verification**: <Ground-truth check, formula/spec, or N/A>
 - **Recommendation**: <Concrete UI or code fix>
-- **Reproducibility**:
+- **Reproducibility & Steps**:
   1. Step 1...
   2. Step 2...
 - **Evidence**: <Exact inputs, values, logs, or screenshots>

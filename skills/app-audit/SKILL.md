@@ -25,7 +25,7 @@ Conduct a thorough product, usability, interaction, and functional correctness a
 - **Do NOT activate when**:
   - Writing or running simple backend unit/integration tests.
   - Running headless smoke checks with no real UI interaction.
-  - Performing static code quality, refactoring, or lint audits (use static analysis or refactoring skills instead).
+  - Performing static code quality, refactoring, or lint audits (use `code-smell-auditor`, `code-style`, `fix-sonarqube`, or `loc-fitness` instead).
 
 ## Optional Domain Packs
 
@@ -126,6 +126,7 @@ Follow the 6-step protocol in [verification_guide.md](./references/verification_
 ```markdown
 ### [FINDING-ID] <Concise, Descriptive Title>
 
+- **Classification**: Observed Defect | Verified Correctness Defect | Observed UX Friction | Product Opportunity | Unverified Suspicion
 - **Category**: Functional | UX & Interaction | Correctness | Visualization | Accessibility | Product Gap
 - **Severity**: P0 | P1 | P2 | P3 | P4
 - **Location**: <Screen, Route, Tab, or Control>
@@ -142,6 +143,14 @@ Follow the 6-step protocol in [verification_guide.md](./references/verification_
   4. Observe ...
 - **Evidence**: <Exact values, inputs, logs, or screenshots>
 ```
+
+## Hard Rules & Anti-Patterns
+
+- **No source-only defects**: Never file an `Observed Defect` solely from reading source code without reproducing it through the UI (quarantine unexecuted concerns as `Unverified Suspicion`).
+- **No unverified math claims**: Never call a displayed metric or chart wrong without attaching an independent calculation, tolerance check, and deterministic inputs.
+- **No mixed suspicions**: Never place `Unverified Suspicion` items into P0–P3 defect tables; keep them segregated in Section D.4.
+- **No vague recommendations**: Never write generic advice like "improve UX" or "add validation" without naming the exact control, copy, state, or behavior change.
+- **No fabricated evidence**: Record untested flows or unavailable tooling honestly in Section H instead of guessing outcomes.
 
 ## Verification Checklist
 
