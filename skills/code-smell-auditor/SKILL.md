@@ -40,14 +40,14 @@ Never load the entire repository into context. Always run `<skill-dir>/scripts/s
 
 ### Static vs. LLM-Reviewed Coverage
 
-- **Automated in `smell_cli.py`:** Python files get 17 smells (`long-method`, `large-class`, `long-parameter-list`, `data-clumps`, `switch-statements`, `refused-bequest`, `lazy-class`, `speculative-generality`, `comments`, `feature-envy`, `inappropriate-intimacy`, `message-chains`, `middle-man`, `duplicate-code`, `dead-code` via `vulture` when installed, `divergent-change`, and `shotgun-surgery`). Non-Python files get `message-chains`, `switch-statements`, `long-parameter-list`, `duplicate-code`, `divergent-change`, and `shotgun-surgery`.
-- **LLM/manual review required:** Six semantic smells (`primitive-obsession`, `temporary-field`, `data-class`, `alternative-classes-with-different-interfaces`, `incomplete-library-class`, and `parallel-inheritance-hierarchies`) are reviewed directly by the agent using the reference checklists.
+- **Automated in `smell_cli.py`:** Python files get 17 smells (`long-method`, `large-class`, `long-parameter-list`, `data-clumps`, `switch-statements`, `refused-bequest`, `lazy-class`, `speculative-generality`, `comments`, `feature-envy`, `inappropriate-intimacy` private-member access only, `message-chains`, `middle-man`, `duplicate-code`, `dead-code` via `vulture` when installed, `divergent-change`, and `shotgun-surgery`). Non-Python files get `message-chains`, `switch-statements`, `long-parameter-list` (including arrow functions), `duplicate-code`, `divergent-change`, and `shotgun-surgery`.
+- **LLM/manual review required:** Six semantic smells (`primitive-obsession`, `temporary-field`, `data-class`, `alternative-classes-with-different-interfaces`, `incomplete-library-class`, and `parallel-inheritance-hierarchies`) plus bidirectional import cycles for `inappropriate-intimacy` are reviewed directly by the agent using the reference checklists.
 
 ## Execution Modes
 
 ### Mode A: PR Mode (Default for Pull Requests)
 
-Scan the full contents of all tracked files changed against `--base` (`git diff <base>...HEAD`) so reviews finish in seconds; fails loudly with exit code 2 if `--base` cannot be resolved:
+Scan the full contents of all tracked files changed against `--base` (`git diff <base>...HEAD`) so reviews finish in seconds (resolving paths from the git top-level even when `--root` is a subdirectory). For `duplicate-code` and `speculative-generality`, the full repository is used as the comparison corpus while findings stay anchored to changed files. Fails loudly with exit code 2 on invalid `--root`, unresolvable `--base`, negative `--top`, or malformed waiver JSON:
 
 ```bash
 python3 <skill-dir>/scripts/smell_cli.py --mode pr --base main --top 10 --format summary

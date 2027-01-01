@@ -16,7 +16,7 @@ Covers the 11 Refactoring.Guru code smells that span class hierarchies, object c
 - **Root Cause:** Premature abstraction for anticipated future requirements that never arrived.
 - **Treatment:** **Collapse Hierarchy**, **Inline Class**, **Inline Method**, **Remove Parameter**, and delete unused fields.
 - **When to Ignore:** Do not delete hooks, interfaces, or fields used by unit tests (for example, dependency injection seams for mocking) or public SDK extension points.
-- **Deterministic Check:** Repo-wide inheritance/interface graph flagging abstract classes or interfaces with `<= 1` concrete implementer (cross-checked against test files).
+- **Deterministic Check:** Repo-wide inheritance/interface graph flagging abstract classes or interfaces (`ABC`, `Protocol`, `ABCMeta`, `@abstractmethod`, or `Abstract*`/`Base*` names) with `<= 1` concrete non-test subclass (recording test subclasses in evidence).
 
 ## Couplers (Phase 4)
 
@@ -32,7 +32,7 @@ Covers the 11 Refactoring.Guru code smells that span class hierarchies, object c
 - **Root Cause:** Weak encapsulation and blurred module boundaries.
 - **Treatment:** **Move Method** and **Move Field**, **Extract Class** and **Hide Delegate**, **Change Bidirectional Association to Unidirectional**, or **Replace Delegation with Inheritance** for subclass-superclass intimacy.
 - **When to Ignore:** White-box unit tests inspecting internal state when necessary.
-- **Deterministic Check:** Bidirectional import cycles between modules or direct access to private/protected members (`obj._private`) outside owning class.
+- **Deterministic Check:** Direct access to private/protected members (`obj._private`) outside owning class (automated in `smell_cli.py`). Bidirectional import cycles between modules are reviewed manually/by the LLM.
 
 ### 17. Message Chains (`message-chains`, Couplers)
 - **Signs and Symptoms:** Chained navigation calls such as `a.getB().getC().getD()` or `$a->b()->c()->d()`.
@@ -69,7 +69,7 @@ Covers the 11 Refactoring.Guru code smells that span class hierarchies, object c
 - **Root Cause:** One class accumulated multiple unrelated responsibilities (violating Single Responsibility Principle).
 - **Treatment:** **Extract Class** to split along axes of change, or **Extract Superclass** / **Extract Subclass** to unify shared behavior.
 - **When to Ignore:** High-churn routing registries or generated index files.
-- **Deterministic Check:** `git log --numstat` churn over the last 6 months flagging files modified in `>= 15` commits across distinct commit scopes/topics.
+- **Deterministic Check:** `git log --name-only` churn over the last 6 months flagging files modified in `>= 15` commits across `>= 3` distinct commit scopes/topics (extracted from conventional-commit scopes or the first non-generic subject word).
 
 ### 22. Shotgun Surgery (`shotgun-surgery`, Change Preventers)
 - **Signs and Symptoms:** A single logical modification requires small edits across many different files/classes (the inverse of Divergent Change).

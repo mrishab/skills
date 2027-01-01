@@ -59,7 +59,7 @@ python3 <skill-dir>/scripts/queue_cli.py init --target .
 python3 <skill-dir>/scripts/queue_cli.py init --mode pr --base main
 ```
 
-`init` discovers all non-generated source files, records each file's SHA-256 hash in `.code-style-state.json`, and merges with existing state so previously completed files (including files from other modules) remain preserved when their content hash has not changed.
+`init` validates `--root` and `--target`, discovers all non-generated source files (resolving git paths from the repository top-level when `--root` is a subdirectory in PR mode), records each file's full SHA-256 hash in `.code-style-state.json`, drops out-of-scope pending entries and deleted paths, and preserves completed entries for existing files whose content hash has not changed. Invalid paths, `--batch < 1`, or malformed state JSON exit with code 2.
 
 ### Step 2: Pop the Next File
 

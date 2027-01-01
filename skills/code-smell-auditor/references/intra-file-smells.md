@@ -16,7 +16,7 @@ Covers the 12 Refactoring.Guru code smells detectable primarily within individua
 - **Root Cause:** Copy-pasting "almost right" code under deadline pressure.
 - **Treatment:** Same class: **Extract Method**; sibling subclasses: **Extract Method** + **Pull Up Field**, **Pull Up Constructor Body**, **Form Template Method**, or **Substitute Algorithm**; unrelated classes: **Extract Superclass** or **Extract Class**; conditionals: **Consolidate Conditional Expression** or **Consolidate Duplicate Conditional Fragments**.
 - **When to Ignore:** Rare cases where merging two superficially similar fragments couples unrelated domains or makes code less obvious.
-- **Deterministic Check:** `jscpd` or rolling normalized line/token-window hashing (`>= 6` non-trivial lines).
+- **Deterministic Check:** `jscpd` or rolling normalized line/token-window hashing (`>= 6` non-trivial lines and `>= 120` normalized characters, keyed by content-hash fingerprints so waivers survive line shifts).
 
 ## Phase 2: Bloaters
 
@@ -25,7 +25,7 @@ Covers the 12 Refactoring.Guru code smells detectable primarily within individua
 - **Root Cause:** Incremental additions ("just two more lines") feel easier than extracting a new method.
 - **Treatment:** **Extract Method** (especially around loops), **Decompose Conditional**, or **Replace Method with Method Object** when local variables block extraction.
 - **When to Ignore:** Rarely ignored; method-call overhead is negligible in almost all runtimes. Ignore only in generated code or flat declarative dispatch tables.
-- **Deterministic Check:** `lizard -L 40` or AST function body line count.
+- **Deterministic Check:** `lizard -L 40` or AST function body non-blank, non-comment, non-docstring line count (`> 40`).
 
 ### 4. Large Class (`large-class`, Bloaters)
 - **Signs and Symptoms:** A class accumulates too many fields, methods, or lines of code (default: >300 LOC, >15 methods, or >10 fields).

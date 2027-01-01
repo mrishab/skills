@@ -62,13 +62,15 @@ CODE_EXTS = {
     ".swift",
 }
 
+COMPLETED_STATUSES = ("refactored", "clean", "skipped")
+
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
-    return h.hexdigest()[:16]
+    return h.hexdigest()
 
 
 def count_lines(path: Path) -> int:
@@ -92,32 +94,66 @@ def is_eligible(path: Path, root: Path) -> bool:
     return True
 
 
+def _validate_root(raw_root: str) -> Path:
+    root = Path(raw_root).resolve()
+    if not root.exists():
+        raise ValueError(f"Root path '{raw_root}' does not exist.")
+    if not root.is_dir():
+        raise ValueError(f"Root path '{raw_root}' is not a directory.")
+    return root
+
+
+def _git_toplevel(root: Path) -> Path:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise RuntimeError(
+            f"Not inside a git repository: '{root}'. "
+            f"{proc.stderr.strip() or 'git rev-parse failed.'}"
+        )
+    return Path(proc.stdout.strip()).resolve()
+
+
+def _discover_pr_files(root: Path, base: str) -> list[Path]:
+    toplevel = _git_toplevel(root)
+    proc = subprocess.run(
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}...HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git diff failed for base '{base}': {proc.stderr.strip() or 'invalid ref'}. "
+            "Pass a valid --base ref (for example, origin/main or HEAD~1)."
+        )
+    candidates = [
+        (toplevel / line.strip()).resolve()
+        for line in proc.stdout.splitlines()
+        if line.strip()
+    ]
+    return sorted({p for p in candidates if is_eligible(p, root)})
+
+
 def discover_files(root: Path, target: str, mode: str, base: str) -> list[Path]:
     if mode == "pr":
-        proc = subprocess.run(
-            ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}...HEAD"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"git diff failed for base '{base}': {proc.stderr.strip() or 'invalid ref'}. "
-                "Pass a valid --base ref (for example, origin/main or HEAD~1)."
-            )
-        files = []
-        for line in proc.stdout.splitlines():
-            p = (root / line.strip()).resolve()
-            if is_eligible(p, root):
-                files.append(p)
-        return sorted(set(files))
+        return _discover_pr_files(root, base)
 
     target_path = (root / target).resolve()
+    try:
+        target_path.relative_to(root.resolve())
+    except ValueError as exc:
+        raise ValueError(f"Target path '{target}' resolves outside root '{root}'.") from exc
+    if not target_path.exists():
+        raise ValueError(f"Target path '{target}' does not exist under '{root}'.")
     if target_path.is_file():
         return [target_path] if is_eligible(target_path, root) else []
-    if not target_path.exists():
-        return []
     return sorted(p for p in target_path.rglob("*") if is_eligible(p, root))
 
 
@@ -125,9 +161,12 @@ def load_state(state_path: Path) -> dict[str, Any]:
     if not state_path.exists():
         return {"version": 1, "files": {}}
     try:
-        return json.loads(state_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return {"version": 1, "files": {}}
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise ValueError(f"Malformed or unreadable state file '{state_path}': {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("files", {}), dict):
+        raise ValueError(f"Malformed state file '{state_path}': expected JSON object with 'files' map.")
+    return data
 
 
 def save_state(state_path: Path, state: dict[str, Any]) -> None:
@@ -141,51 +180,64 @@ def compute_progress_hash(pending: list[tuple[str, dict[str, Any]]]) -> str:
 
 
 def _resolve_state_path(args: argparse.Namespace) -> tuple[Path, Path]:
-    root = Path(args.root).resolve()
+    root = _validate_root(args.root)
     return root, (root / args.state).resolve()
 
 
-def _load_required_state(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]] | None:
+def _load_required_state(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
     root, state_path = _resolve_state_path(args)
     if not state_path.exists():
-        print("Error: state file not found. Run `queue_cli.py init` first.", file=sys.stderr)
-        return None
+        raise ValueError("State file not found. Run `queue_cli.py init` first.")
     return root, state_path, load_state(state_path)
 
 
-def cmd_init(args: argparse.Namespace) -> int:
-    root, state_path = _resolve_state_path(args)
-    state = load_state(state_path)
-    existing: dict[str, dict[str, Any]] = state.get("files", {})
-
-    try:
-        discovered = discover_files(root, args.target, args.mode, args.base)
-    except RuntimeError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 2
-
-    merged: dict[str, dict[str, Any]] = dict(existing)
+def _merge_discovered_files(
+    root: Path, discovered: list[Path], existing: dict[str, dict[str, Any]]
+) -> tuple[dict[str, dict[str, Any]], int, int]:
+    """Scope pending entries to discovered paths, drop deleted files, keep completed history."""
+    merged: dict[str, dict[str, Any]] = {
+        rel: info
+        for rel, info in existing.items()
+        if isinstance(info, dict)
+        and info.get("status") in COMPLETED_STATUSES
+        and (root / rel).is_file()
+    }
     reused = 0
     queued = 0
 
     for p in discovered:
-        rel = str(p.relative_to(root))
+        rel = p.resolve().relative_to(root.resolve()).as_posix()
         file_hash = sha256_file(p)
-        loc = count_lines(p)
         prev = existing.get(rel)
-        if prev and prev.get("hash") == file_hash and prev.get("status") in ("refactored", "clean", "skipped"):
+        if (
+            isinstance(prev, dict)
+            and prev.get("hash") == file_hash
+            and prev.get("status") in COMPLETED_STATUSES
+        ):
             merged[rel] = prev
             reused += 1
         else:
             merged[rel] = {
                 "status": "pending",
                 "hash": file_hash,
-                "loc": loc,
+                "loc": count_lines(p),
                 "rules": [],
                 "note": "",
             }
             queued += 1
+    return merged, queued, reused
 
+
+def cmd_init(args: argparse.Namespace) -> int:
+    try:
+        root, state_path = _resolve_state_path(args)
+        state = load_state(state_path)
+        discovered = discover_files(root, args.target, args.mode, args.base)
+    except (RuntimeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    merged, queued, reused = _merge_discovered_files(root, discovered, state.get("files", {}))
     state["version"] = 1
     state["target"] = args.target
     state["mode"] = args.mode
@@ -201,10 +253,15 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_next(args: argparse.Namespace) -> int:
-    loaded = _load_required_state(args)
-    if loaded is None:
+    if args.batch < 1:
+        print("Error: --batch must be >= 1.", file=sys.stderr)
         return 2
-    _, _, state = loaded
+    try:
+        _, _, state = _load_required_state(args)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
     files: dict[str, dict[str, Any]] = state.get("files", {})
     pending = sorted(
         ((k, v) for k, v in files.items() if v.get("status") == "pending"),
@@ -232,18 +289,20 @@ def cmd_next(args: argparse.Namespace) -> int:
     else:
         print(f"remaining={len(pending)} total={len(files)} progress_hash={progress_hash}")
         for idx, (rel, info) in enumerate(batch, start=1):
-            print(f"{idx}. {rel} (loc={info.get('loc', 0)}, hash={info.get('hash', '')})")
+            print(f"{idx}. {rel} (loc={info.get('loc', 0)}, hash={info.get('hash', '')[:16]})")
     return 0
 
 
 def cmd_complete(args: argparse.Namespace) -> int:
-    loaded = _load_required_state(args)
-    if loaded is None:
+    try:
+        root, state_path, state = _load_required_state(args)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 2
-    root, state_path, state = loaded
+
     files: dict[str, dict[str, Any]] = state.get("files", {})
     try:
-        rel = str((root / args.file).resolve().relative_to(root))
+        rel = (root / args.file).resolve().relative_to(root).as_posix()
     except ValueError:
         print(f"Error: file '{args.file}' resolves outside root '{root}'.", file=sys.stderr)
         return 2
@@ -274,12 +333,16 @@ def cmd_complete(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    _, state_path = _resolve_state_path(args)
-    if not state_path.exists():
-        print("No active queue state found.")
-        return 0
+    try:
+        _, state_path = _resolve_state_path(args)
+        if not state_path.exists():
+            print("No active queue state found.")
+            return 0
+        state = load_state(state_path)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
-    state = load_state(state_path)
     files: dict[str, dict[str, Any]] = state.get("files", {})
     counts = {"pending": 0, "refactored": 0, "clean": 0, "skipped": 0}
     rules_applied: dict[str, int] = {}
