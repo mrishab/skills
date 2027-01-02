@@ -108,6 +108,18 @@ python3 <skill-dir>/scripts/smell_cli.py --add-waiver \
 - **Keep runtime artifacts untracked:** Add `.smell-audit/` to `.gitignore` so temporary SARIF reports are never committed; commit `.smell-waivers.json` only when waivers are intentionally shared with the team.
 - **Circuit breaker:** Stop the loop immediately if `progress_hash` does not change between two consecutive runs, preventing infinite loops on unfixable items.
 
+### Always-True Audit & Preservation Hard Rules (PR #165 review)
+
+1. **Never delete tests or mappers** — Do not delete unit tests or mapping classes/registrations (e.g., MapStruct `uses = { ... }`) during an audit; if removal appears warranted, leave them in place, defer, and flag for human review (PR #165 review).
+2. **Do not convert normal control flow into exceptions** — Never replace normal branching/return paths with gratuitous `throw` statements when refactoring (PR #165 review).
+3. **Preserve `final` declarations** — Never remove `final` from local variables, fields, parameters, or catch clauses that are not reassigned; SonarQube and similar analyzers flag the removal (PR #165 review). *(Note: respect project-specific rules that prohibit `final class` when mocking requires subclassing.)*
+4. **Preserve `required` and validation annotations** — Never strip `required = true` or boundary validation annotations (e.g., on `@PathVariable`/`@RequestParam`), because higher-layer validation detection fails fast (PR #165 review).
+5. **Prefer Immutable collections** — Never downgrade immutable collections (e.g., Guava `ImmutableMap`/`ImmutableList`/`ImmutableSet`) to mutable or weaker alternatives where immutable collections are mandated by static analysis (PR #165 review).
+6. **Flag hardcoded attribute names in search arrays** — Search for `String[][] SEARCH_FIELDS` (and similar arrays) containing raw string literals like `"name"`; require `<Entity>.ATTR_<FIELD_NAME>` constants from the entity interface, defining missing constants there first (PR #165 review).
+7. **Flag hardcoded parameter/path keys** — Search for hardcoded `"id"` (and similar keys) in `@PathVariable`/`@RequestParam` mappings; require `PROPNAME_ID` / sibling `PROPNAME_*` constants, defining missing ones in the base controller (PR #165 review).
+8. **Flag direct vendor/env/URL coupling** — Never read environment variables, depend on a specific AI/service vendor, or define API endpoints/base URLs/domains outside dedicated global configuration beans (PR #165 review).
+9. **Never instantiate `ObjectMapper` locally** — Locate the project's shared `ObjectMapper` singleton/bean (check `AGENT.md` / `AGENTS.md` for its documented location first), name that singleton explicitly in every finding, and replace `new ObjectMapper()` calls with reuse of the shared instance without mutating it (PR #165 review).
+
 ## Verification
 
 Before concluding any audit or refactoring pass, confirm:

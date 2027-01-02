@@ -120,6 +120,17 @@ Return to Step 2 and continue popping files until `remaining=0` or the session P
 - **Keep queue state untracked:** Add `.code-style-state.json` to `.gitignore` (or delete it after finishing) so local queue state is never committed to the repository.
 - **Circuit breaker:** If `progress_hash` from `queue_cli.py next` does not change between consecutive iterations, halt immediately and inspect why the file was not marked complete.
 
+### Always-True Code-Style Hard Rules (PR #165 review)
+
+1. **Keep `final` declarations** — Preserve `final` on local variables, fields, parameters, and catch clauses that are not reassigned; analyzers such as SonarQube flag removing `final` (PR #165 review). *(Still honor repo rules forbidding `final class` for mocking.)*
+2. **Keep `required` and validation annotations** — Preserve `required = true` and boundary validation annotations on controllers and API entry points so invalid inputs are caught early (PR #165 review).
+3. **Use `ATTR_*` constants in `SEARCH_FIELDS`** — Scan `String[][] SEARCH_FIELDS` (and similar field-list declarations) for raw attribute literals like `"name"` and replace them with `<Entity>.ATTR_<FIELD_NAME>`, defining missing constants on the entity interface first (PR #165 review).
+4. **Use `PROPNAME_*` constants for path/query keys** — Never hardcode `"id"` (or sibling parameter/column keys) in `@PathVariable`/`@RequestParam` mappings; use `PROPNAME_ID` / `PROPNAME_*` constants and define missing ones in the base controller (PR #165 review).
+5. **Reuse the shared `ObjectMapper` singleton** — Never instantiate `new ObjectMapper()` locally; check the repository's `AGENT.md` / `AGENTS.md` for the documented shared `ObjectMapper` singleton/bean location, name it explicitly when refactoring, and reuse it without mutating it (PR #165 review).
+6. **Keep vendor, env, and URL config inside dedicated beans** — Never read environment variables directly, couple classes to a specific AI/cloud vendor, or hardcode API endpoints/bases/URLs/domains outside the dedicated global configuration beans (PR #165 review).
+7. **Prefer Immutable collections** — Use immutable collection types (e.g., `ImmutableMap`, `ImmutableList`, `ImmutableSet`, or the repository's mandated equivalent) whenever mutation is not required (PR #165 review).
+8. **Never delete tests or mappers, and never introduce gratuitous throws** — Leave tests and mappers intact (defer suspected dead code for human review), and do not convert normal control flow into exceptions during style refactoring (PR #165 review).
+
 ## Verification
 
 Before finishing a run, check queue completion and repository health:
