@@ -481,3 +481,20 @@ CREATE TABLE _user (
 make install
 ```
 Confirm `backend/api/openapi.json` generated and tests pass.
+
+---
+
+## 9. Review & Architecture Rules
+
+Enforce these conventions on all Trishul modules, auto-configurations, services, and controllers (captured from open PR reviews #43, #45, #46, #48, #50, and #51):
+
+1. **No hard-coded bean names or static ordering strings**: Never use explicit bean names (e.g., `name = "sharedRagRetrievalAugmentor"` on `@ConditionalOnMissingBean` or `@Bean`, `@Qualifier("...")`, `@ConditionalOnBean(name = "...")`, custom `Condition` bean-name lookups, or static class/package strings in `@AutoConfiguration(afterName = ...)`). Rely on default bean names and type-based DI; if multiple beans share an interface, define/inject a distinct concrete class type (or mark a `@Primary` default). (PR #43, PR #45)
+2. **Never use `@Autowired` or `required = false`**: Inject required dependencies directly as constructor or `@Bean` method parameters. Never use `@Autowired` or `@Autowired(required = false)`, which introduces nullable collaborators and null-check sprawl that inflates cyclomatic complexity. Fix the root cause first; only as a last resort provide a concrete no-op implementation. (PR #43, PR #51)
+3. **Keep bean conditions minimal**: Use `@ConditionalOnMissingBean(Type.class)` for singleton-style bean registration. Do not stack redundant `@ConditionalOnMissingBean` entries or `@ConditionalOnBean` annotations for types already resolved through method parameters. (PR #45, PR #46)
+4. **Never define defaults inside `@Value`**: Do not write inline defaults such as `@Value("${some.key:default}")`. Define every default value in the module's properties file so defaults live in one place and are never duplicated in code. (PR #43)
+5. **Single namespace per controller**: Each `@RestController` must manage a single base endpoint namespace. A distinct namespace (for example, shared vs. tenant-scoped endpoints) signals a separate controller paired with its own dedicated service. (PR #43)
+6. **Rely on Spring's built-in bean lifecycle**: Do not introduce custom bean/context managers or static holder registrars when Spring's dependency injection and application context lifecycle can manage the collaborator directly. (PR #46)
+7. **Avoid manual `TransactionManager` manipulation**: Prefer declarative JPA/Spring `@Transactional` annotations instead of programmatic transaction manager calls unless strictly required and explicitly justified. (PR #48)
+8. **Namespace shared resources by application name**: Shared stores, collections, graphs, and tables must be prefixed with the application name supplied by the context configuration bean — never a hardcoded library name like `trishul` — so multiple applications sharing the same infrastructure do not collide. (PR #48)
+9. **Keep tenant utilities in the tenant module**: Shared tenant helpers and patterns (such as tenant UUID suffix patterns) belong in the tenant module and must be reused from there rather than redefined in downstream modules. (PR #48)
+10. **Minimize static-analysis exclusions**: Avoid adding specific rules to `spotbugs-exclude.xml` (or equivalent suppression files). Fix the root-cause code smell in production code first; when an exclusion is genuinely unavoidable, combine matching bug patterns into a single `<Match>` block. (PR #50)
